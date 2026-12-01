@@ -1,12 +1,16 @@
+/// <reference types="vite/client" />
+
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import type { LineEnding } from './lineEndings';
 import type { FileIndentation } from './editorConfig';
+import projectReport from './examples/project_report.py?raw';
 import { stripBom } from './textEncoding';
 
 export interface FileEntry { name: string; path: string; directory: boolean }
 export interface OpenFile { path: string; name: string; content: string; saved: string; image?: true; lineEnding?: LineEnding; indentation?: FileIndentation }
 export const native = isTauri();
+export const isAbsolutePath = (path: string) => /^(?:[a-z]:[\\/]|[\\/])/i.test(path);
 const imageTypes = new Map([
   ['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['webp', 'image/webp'],
   ['gif', 'image/gif'], ['bmp', 'image/bmp'], ['ico', 'image/x-icon'], ['avif', 'image/avif'],
@@ -15,6 +19,7 @@ const imageType = (path: string) => imageTypes.get(/\.([^.]+)$/.exec(fileName(pa
 export const isImagePath = (path: string) => !!imageType(path);
 
 export const demoFiles: Record<string, string> = {
+  'src/project_report.py': projectReport,
   'src/main.py': `from services.greeting import greet\n\n\ndef main():\n    message = greet("world")\n    print(message)\n\n\nif __name__ == "__main__":\n    main()\n`,
   'src/services/greeting.py': `def greet(name: str) -> str:\n    """A small idea, a good start."""\n    return f"Hello, {name}!"\n`,
   'README.md': `# Your next project starts here\n\nWelcome to Leve.\n\n- Drag tabs to rearrange panels.\n- Open files from the tree on the left.\n- Use Ctrl+S to save and Ctrl+P to find files.\n\nThis is a demo folder. To edit real files,\nopen a folder in the desktop app.\n`,
@@ -71,15 +76,15 @@ export async function listFiles(path = ''): Promise<FileEntry[]> {
   return sortEntries([...entries.values()]);
 }
 export async function readFile(path: string): Promise<string> {
-  if (native && workspaceSelected) return invoke<string>('read_file', { path });
+  if (native && (workspaceSelected || isAbsolutePath(path))) return invoke<string>('read_file', { path });
   if (!Object.hasOwn(demo, path)) throw new Error('File not found.');
   const content = demo[path];
   if (typeof content !== 'string') throw new Error('Open this file with the image viewer.');
   return content;
 }
 export async function readImage(path: string, root: string | null): Promise<Blob> {
-  if (native && root) {
-    const bytes = await invoke<ArrayBuffer | number[]>('read_image', { path, expectedRoot: root });
+  if (native && (root || isAbsolutePath(path))) {
+    const bytes = await invoke<ArrayBuffer | number[]>('read_image', { path, expectedRoot: root ?? '' });
     return new Blob([Array.isArray(bytes) ? new Uint8Array(bytes) : bytes], { type: imageType(path) });
   }
   if (!Object.hasOwn(demo, path)) throw new Error('File not found.');
@@ -90,7 +95,7 @@ export async function readImage(path: string, root: string | null): Promise<Blob
   return response.blob();
 }
 export async function writeFile(file: OpenFile): Promise<void> {
-  if (native && workspaceSelected) await invoke('write_file', { path: file.path, content: file.content, expected: file.saved });
+  if (native && (workspaceSelected || isAbsolutePath(file.path))) await invoke('write_file', { path: file.path, content: file.content, expected: file.saved });
   else demo[file.path] = file.content;
 }
 

@@ -13,6 +13,7 @@ import { indentSizes, loadEditorPreferences, saveEditorPreferences } from './edi
 import { resolveIndentation, useEditorConfigs } from './editorConfig';
 import { applyTextChanges, convertLineEndings, lineEndingLabel, preferredLineEnding } from './lineEndings';
 import { convertEncoding, textEncoding, type TextEncoding } from './textEncoding';
+import { loadMinimapEnabled, loadMinimapLines, saveMinimapEnabled, saveMinimapLines } from './minimapPreferences';
 import ContentSearch from './ContentSearch';
 import ImagePreview from './ImagePreview';
 import { gitDecorations, GitCommitView, GitDiff, GitPanel, useGitStatus, type GitChange, type GitCommitSelection } from './Git';
@@ -22,7 +23,7 @@ import SettingsDialog, { type SettingsSection } from './SettingsDialog';
 import { dockPanel, documentTabset, getTab, hiddenPanelsBorder, hidePanels, isPanelShown, navigationPanelIds, panelIds, panelTabs, restorePanelSizes, revealTab, tabsetOf, terminalTabs, terminalTabset, type PanelId } from './dockPanels';
 import { LanguageWorkspace, languageFeature, languageFeatures, languageId, type Definition, type LanguageFeature, type LanguageOptions, type Problem } from './language';
 import type { EditorHandle, EditorJump } from './Editor';
-import { activateWorkspace, fileName, indexFiles, isImagePath, languageName, mutateEntry, native, pickWorkspace, readFile, saveFileAs, withinEntry, writeFile, type FileEntry, type OpenFile } from './workspace';
+import { activateWorkspace, fileName, indexFiles, isAbsolutePath, isImagePath, languageName, mutateEntry, native, pickWorkspace, readFile, saveFileAs, withinEntry, writeFile, type FileEntry, type OpenFile } from './workspace';
 
 const LAYOUT_KEY = 'leve.layout.v1';
 const LANGUAGE_KEY = 'leve.language-projects.v1';
@@ -144,6 +145,10 @@ export default function App() {
   useEffect(() => saveExplorerPreferences(explorerPreferences), [explorerPreferences]);
   const [editorPreferences, setEditorPreferences] = useState(loadEditorPreferences);
   useEffect(() => saveEditorPreferences(editorPreferences), [editorPreferences]);
+  const [minimapLines, setMinimapLines] = useState(loadMinimapLines);
+  useEffect(() => saveMinimapLines(minimapLines), [minimapLines]);
+  const [minimapEnabled, setMinimapEnabled] = useState(loadMinimapEnabled);
+  useEffect(() => saveMinimapEnabled(minimapEnabled), [minimapEnabled]);
   const [projects, setProjects] = useState(loadProjects);
   const [projectMenu, setProjectMenu] = useState(false);
   const [titleMenu, setTitleMenu] = useState<{ name: (typeof titleMenuNames)[number]; origin: HTMLButtonElement } | null>(null);
@@ -327,6 +332,42 @@ export default function App() {
     finally { opening.current.delete(path); }
   }, [model, notify, recoveryBlocked]);
 
+  const dropHandler = useRef<(paths: string[]) => Promise<void>>(async () => {});
+  dropHandler.current = async paths => {
+    if (!sessionReady || switchingProject || branchBusy.current || fileBusyRef.current || recoveryLocked) return;
+    const currentGeneration = generation.current;
+    for (const dropped of paths) {
+      if (generation.current !== currentGeneration) break;
+      try {
+        const path = await invoke<string>('prepare_dropped_file', { path: dropped });
+        if (generation.current !== currentGeneration) break;
+        await openFile(path);
+      } catch (error) { notify(`Could not open dropped file: ${String(error)}`); }
+    }
+  };
+  useEffect(() => {
+    if (!native) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void import('@tauri-apps/api/webview').then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent(event => {
+      if (active && event.payload.type === 'drop') void dropHandler.current(event.payload.paths);
+    })).then(dispose => { if (active) unlisten = dispose; else dispose(); })
+      .catch(error => { if (active) notify(`Could not enable file drop: ${String(error)}`); });
+    return () => { active = false; unlisten?.(); };
+  }, [notify]);
+
+  useEffect(() => {
+    // Stop CodeMirror's default file-to-text insertion, including in browser preview.
+    const guard = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault(); event.stopPropagation();
+      if (event.type === 'drop' && !native) notify('Open the desktop app to open dropped files.');
+    };
+    window.addEventListener('dragover', guard, true);
+    window.addEventListener('drop', guard, true);
+    return () => { window.removeEventListener('dragover', guard, true); window.removeEventListener('drop', guard, true); };
+  }, [notify]);
+
   const openLocation = async (path: string, line: number, column: number) => {
     const currentGeneration = generation.current;
     await openFile(path);
@@ -366,7 +407,7 @@ export default function App() {
     try {
       if (!await persistFile(file, content, encoding)) return;
       refreshGit();
-      notify(root ? `${file.name} saved.` : `${file.name} saved only in this demo session.`);
+      notify(native || root ? `${file.name} saved.` : `${file.name} saved only in this demo session.`);
     } catch (error) { notify(`Could not save file: ${String(error)}`); }
     finally { saving.current.delete(path); }
   }, [notify, root, recoveryBlocked, refreshGit, persistFile]);
@@ -644,6 +685,7 @@ export default function App() {
     const handle = (event: KeyboardEvent) => {
       if (settings || fileOperation || branchBusy.current) return;
       if (event.key === 'Escape') { setTerminalMenu(null); setProjectMenu(false); if (projectMenu) projectPicker.current?.focus(); }
+      if (event.target instanceof Element && event.target.closest('.terminal-shell') && event.key !== '`') return;
       if (!(event.ctrlKey || event.metaKey)) return;
       if (event.key.toLowerCase() === 's') {
         if (event.altKey) return;
@@ -667,6 +709,7 @@ export default function App() {
       if (event.key === '`') { event.preventDefault(); addTerminal(); }
     };
     const handleSaveAll = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest('.terminal-shell')) return;
       if (settings || fileOperation || !(event.ctrlKey || event.metaKey) || !event.altKey || event.shiftKey || event.getModifierState('AltGraph') || event.key.toLowerCase() !== 's') return;
       event.preventDefault();
       event.stopPropagation();
@@ -770,9 +813,9 @@ export default function App() {
           : <ImagePreview key={bufferKey} path={file.path} name={file.name} root={root} />;
         const feature = languageFeature(languageId(file.path));
         return <Suspense fallback={<p className="panel-description">Loading editor…</p>}><Editor key={bufferKey} ref={activeFile === file.path ? activeEditor : undefined} file={file} jump={jump?.path === file.path ? jump : null}
-          active={activeFile === file.path} preferences={{ ...editorPreferences, ...(file.indentation ?? resolveIndentation(editorPreferences, editorConfigs?.get(file.path))) }} languageWorkspace={languageWorkspace}
-          lspEnabled={!!feature && languageOptions[feature]}
-          lintEnabled={languageOptions.eslint && (feature === 'typescript' || feature === 'javascript')}
+          active={activeFile === file.path} minimapEnabled={minimapEnabled} minimapLines={minimapLines} preferences={{ ...editorPreferences, ...(file.indentation ?? resolveIndentation(editorPreferences, editorConfigs?.get(file.path))) }} languageWorkspace={languageWorkspace}
+          lspEnabled={!isAbsolutePath(file.path) && !!feature && languageOptions[feature]}
+          lintEnabled={!isAbsolutePath(file.path) && languageOptions.eslint && (feature === 'typescript' || feature === 'javascript')}
           onProblems={reportProblems} onDefinition={goToDefinition} onLanguageError={notify}
           onJumpError={() => notify('This search result no longer matches the open file. Save or reopen the file, then search again.')}
           onChange={(path, changes) => setFiles(previous => {
@@ -924,7 +967,7 @@ export default function App() {
         const dirty = path && files[path]?.content !== files[path]?.saved;
         if (dirty) values.content = <span>{node.getName()}<span className="dirty-dot" title="Unsaved changes">●</span></span>;
       }}
-      onRenderTabSet={(node, values) => { if (node === terminalTabset(model)) values.buttons.push(<button key="new" className="icon-button" title="New terminal" aria-haspopup="menu" onClick={openTerminalMenu}><Plus size={14} /></button>); }}
+      onRenderTabSet={(node, values) => { if (node === terminalTabset(model)) values.stickyButtons.push(<button key="new" className="icon-button" title="New terminal" aria-haspopup="menu" onClick={openTerminalMenu}><Plus size={14} /></button>); }}
     />
       {tabMenu && model.getNodeById(tabMenu.tab.getId()) === tabMenu.tab && <PopupMenu
         anchor={tabMenu.anchor} container={tabMenu.tab.getLayoutRef() ?? undefined} returnFocusTo={tabMenu.origin}
@@ -1042,7 +1085,7 @@ export default function App() {
         <p>{!native ? 'Preview only. Run real shells in the desktop app.' : !root ? 'Starts immediately in your home folder.' : 'Starts immediately in your project folder.'}</p>
       </div>
     </div>}
-    {settings && <SettingsDialog initialSection={settings} versionLabel={native ? `v${version}` : 'Web preview'} explorerPreferences={explorerPreferences} onExplorerChange={setExplorerPreferences} languageOptions={languageOptions} hasProject={!!languageWorkspace}
+    {settings && <SettingsDialog minimapEnabled={minimapEnabled} onMinimapEnabledChange={setMinimapEnabled} minimapLines={minimapLines} onMinimapLinesChange={setMinimapLines} initialSection={settings} versionLabel={native ? `v${version}` : 'Web preview'} explorerPreferences={explorerPreferences} onExplorerChange={setExplorerPreferences} languageOptions={languageOptions} hasProject={!!languageWorkspace}
       editorPreferences={editorPreferences} onEditorChange={setEditorPreferences}
       onLanguageChange={toggleLanguageSupport} onClose={() => setSettings(null)} onResetLayout={() => {
         const fresh = Model.fromJson(initialLayout());

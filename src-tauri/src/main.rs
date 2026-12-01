@@ -11,7 +11,7 @@ use portable_pty::{native_pty_system, Child, MasterPty, PtySize};
 #[cfg(test)]
 use portable_pty::CommandBuilder;
 use serde::Serialize;
-use std::{collections::HashMap, fs, io::{Read, Write}, path::{Path, PathBuf}, sync::Mutex};
+use std::{collections::{HashMap, HashSet}, fs, io::{Read, Write}, path::{Path, PathBuf}, sync::Mutex};
 use tauri::{ipc::{Channel, Response}, Manager, State};
 
 const MAX_FILE_SIZE: u64 = 4 * 1024 * 1024;
@@ -37,6 +37,7 @@ struct Workspace {
     operations: Mutex<()>,
     root: Mutex<Option<PathBuf>>,
     terminals: Mutex<HashMap<String, TerminalSession>>,
+    dropped_files: Mutex<HashSet<PathBuf>>,
 }
 
 #[derive(Serialize)]
@@ -108,7 +109,30 @@ async fn list_directory(path: String, state: State<'_, Workspace>) -> Result<Vec
 
 #[tauri::command]
 async fn read_file(path: String, state: State<'_, Workspace>) -> Result<String, String> {
-    text_file(&resolve(&workspace_root(&state)?, &path)?)
+    text_file(&open_file_path(&state, &path)?)
+}
+
+fn open_file_path(state: &Workspace, path: &str) -> Result<PathBuf, String> {
+    if Path::new(path).is_absolute() {
+        let canonical = Path::new(path).canonicalize().map_err(error)?;
+        if state.dropped_files.lock().map_err(error)?.contains(&canonical) { return Ok(canonical); }
+    }
+    resolve(&workspace_root(state)?, path)
+}
+
+#[tauri::command]
+fn prepare_dropped_file(path: String, state: State<'_, Workspace>) -> Result<String, String> {
+    register_dropped_file(&state, &path)
+}
+
+fn register_dropped_file(state: &Workspace, path: &str) -> Result<String, String> {
+    let canonical = Path::new(&path).canonicalize().map_err(error)?;
+    if !canonical.is_file() { return Err("Drop files to open them. Use Open Folder for a project.".into()); }
+    if let Some(root) = state.root.lock().map_err(error)?.as_ref() {
+        if let Ok(relative) = canonical.strip_prefix(root) { return Ok(relative.to_string_lossy().replace('\\', "/")); }
+    }
+    state.dropped_files.lock().map_err(error)?.insert(canonical.clone());
+    Ok(dunce::simplified(&canonical).to_string_lossy().replace('\\', "/"))
 }
 
 fn image_file(path: &Path) -> Result<Vec<u8>, String> {
@@ -123,8 +147,10 @@ fn image_file(path: &Path) -> Result<Vec<u8>, String> {
 
 #[tauri::command]
 async fn read_image(path: String, expected_root: String, state: State<'_, Workspace>) -> Result<Response, String> {
-    let root = files::current_root(&state, &expected_root)?;
-    let path = files::checked_path(&root, &path)?;
+    let path = if Path::new(&path).is_absolute() { open_file_path(&state, &path)? } else {
+        let root = files::current_root(&state, &expected_root)?;
+        files::checked_path(&root, &path)?
+    };
     tauri::async_runtime::spawn_blocking(move || image_file(&path).map(Response::new)).await.map_err(error)?
 }
 
@@ -147,7 +173,7 @@ fn save_checked(path: &Path, content: &str, expected: &str) -> Result<(), String
 #[tauri::command]
 async fn write_file(path: String, content: String, expected: String, state: State<'_, Workspace>) -> Result<(), String> {
     let _operation = state.operations.lock().map_err(error)?;
-    save_checked(&resolve(&workspace_root(&state)?, &path)?, &content, &expected)
+    save_checked(&open_file_path(&state, &path)?, &content, &expected)
 }
 
 #[tauri::command]
@@ -201,9 +227,10 @@ async fn terminal_close(id: String, state: State<'_, Workspace>) -> Result<(), S
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Workspace::default())
         .manage(session::SessionStore::default())
-        .invoke_handler(tauri::generate_handler![set_workspace, list_directory, read_file, read_image, write_file, files::save_file_as, files::create_entry, files::rename_entry, files::delete_entry, search::search_content, search::cancel_search, git::git_status, git::git_diff, git::git_update_index, git::git_create_commit, git::git_remote_status, git::git_push, git::git_receive, git::git_branches, git::git_switch, git::git_history, git::git_commit_files, git::git_commit_diff, shells::list_shells, terminal_start, terminal_write, terminal_resize, terminal_close, session::session_load, session::session_save, language::lsp_start, language::lsp_send, language::lsp_stop, language::lsp_document, language::lsp_resolve, language::eslint_check])
+        .invoke_handler(tauri::generate_handler![prepare_dropped_file, set_workspace, list_directory, read_file, read_image, write_file, files::save_file_as, files::create_entry, files::rename_entry, files::delete_entry, search::search_content, search::cancel_search, git::git_status, git::git_diff, git::git_update_index, git::git_create_commit, git::git_remote_status, git::git_push, git::git_receive, git::git_branches, git::git_switch, git::git_history, git::git_commit_files, git::git_commit_diff, shells::list_shells, terminal_start, terminal_write, terminal_resize, terminal_close, session::session_load, session::session_save, language::lsp_start, language::lsp_send, language::lsp_stop, language::lsp_document, language::lsp_resolve, language::eslint_check])
         .build(tauri::generate_context!())
         .expect("Could not start Leve")
         .run(|app, event| {
@@ -217,6 +244,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_files_open_inside_and_outside_the_project_without_broadening_other_paths() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let first = outside.path().join("ação.txt");
+        let other = outside.path().join("other.txt");
+        fs::write(&first, "original").unwrap();
+        fs::write(&other, "private").unwrap();
+        fs::write(project.path().join("inside.txt"), "inside").unwrap();
+        let state = Workspace::default();
+        assert!(open_file_path(&state, first.to_str().unwrap()).is_err());
+        let path = register_dropped_file(&state, first.to_str().unwrap()).unwrap();
+        assert_eq!(text_file(&open_file_path(&state, &path).unwrap()).unwrap(), "original");
+        save_checked(&open_file_path(&state, &path).unwrap(), "edited", "original").unwrap();
+        assert_eq!(fs::read_to_string(&first).unwrap(), "edited");
+        assert!(open_file_path(&state, other.to_str().unwrap()).is_err());
+        *state.root.lock().unwrap() = Some(project.path().canonicalize().unwrap());
+        assert_eq!(register_dropped_file(&state, project.path().join("inside.txt").to_str().unwrap()).unwrap(), "inside.txt");
+        assert!(open_file_path(&state, "../other.txt").is_err());
+        assert!(register_dropped_file(&state, outside.path().to_str().unwrap()).is_err());
+    }
 
     #[test]
     fn rejects_paths_outside_workspace() {

@@ -58,7 +58,7 @@ pub fn command(id: &str, root: &Path) -> Result<CommandBuilder, String> {
     let executable = executable(id).ok_or_else(|| format!("{name} was not found. Install it and reopen the terminal menu."))?;
     let mut command = CommandBuilder::new(executable);
     match id {
-        "powershell" | "pwsh" => { command.args(["-NoLogo", "-NoProfile", "-NoExit", "-Command", "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)"]); }
+        "powershell" | "pwsh" => { command.args(["-NoLogo", "-NoExit", "-Command", "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); if (Get-Module -ListAvailable PSReadLine) { Import-Module PSReadLine -ErrorAction SilentlyContinue }"]); }
         "cmd" => { command.args(["/D", "/K", "chcp 65001 >nul"]); }
         "git-bash" => {
             command.args(["--login", "-i"]);

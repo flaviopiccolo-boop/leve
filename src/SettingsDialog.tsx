@@ -2,13 +2,14 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { Check, Code2, FileCode2, FolderTree, Keyboard, LayoutTemplate, Palette, Search, X } from 'lucide-react';
 import ExplorerSettings from './ExplorerSettings';
 import type { ExplorerPreferences } from './explorerPreferences';
+import { minimapLineOptions, parseMinimapLines, type MinimapLines } from './minimapPreferences';
 import { indentSizes, type EditorPreferences } from './editorPreferences';
 import { languageFeatures, type LanguageFeature, type LanguageOptions } from './language';
 import { themePresets, useTheme, type Theme } from './theme';
 
 const sections = [
   { id: 'appearance', label: 'Appearance', icon: Palette, keywords: 'color theme light dark midnight forest paper' },
-  { id: 'editor', label: 'Editor', icon: FileCode2, keywords: 'code editorconfig project indentation size tabs spaces guides lines solid dotted rainbow soft colors' },
+  { id: 'editor', label: 'Editor', icon: FileCode2, keywords: 'code minimap preview scroll editorconfig project indentation size tabs spaces guides lines solid dotted rainbow soft colors' },
   { id: 'explorer', label: 'Explorer', icon: FolderTree, keywords: 'file folder icons colorful monochrome density compact indentation guides sort git indicators' },
   { id: 'language', label: 'Language support', icon: Code2, keywords: 'python typescript javascript eslint diagnostics' },
   { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, keywords: 'find search save terminal completion definition indent outdent tab focus' },
@@ -25,6 +26,10 @@ const shortcuts = [
 ];
 
 interface Props {
+  minimapEnabled: boolean;
+  onMinimapEnabledChange: (enabled: boolean) => void;
+  minimapLines: MinimapLines;
+  onMinimapLinesChange: (value: MinimapLines) => void;
   initialSection: SettingsSection;
   versionLabel: string;
   explorerPreferences: ExplorerPreferences;
@@ -38,7 +43,7 @@ interface Props {
   onClose: () => void;
 }
 
-export default function SettingsDialog({ initialSection, versionLabel, explorerPreferences, onExplorerChange, editorPreferences, onEditorChange, languageOptions, hasProject, onLanguageChange, onResetLayout, onClose }: Props) {
+export default function SettingsDialog({ minimapEnabled, onMinimapEnabledChange, minimapLines, onMinimapLinesChange, initialSection, versionLabel, explorerPreferences, onExplorerChange, editorPreferences, onEditorChange, languageOptions, hasProject, onLanguageChange, onResetLayout, onClose }: Props) {
   const { theme, setTheme } = useTheme();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState(initialSection);
@@ -91,6 +96,23 @@ export default function SettingsDialog({ initialSection, versionLabel, explorerP
           </div>
         </>}
         {active?.id === 'editor' && <div className="settings-editor">
+          <div className="settings-row">
+            <div>
+              <label htmlFor="settings-minimap-enabled">Show minimap</label>
+              <p id="settings-minimap-enabled-description">Show a miniature preview of the code next to the editor scrollbar.</p>
+            </div>
+            <input id="settings-minimap-enabled" className="settings-switch" type="checkbox" aria-describedby="settings-minimap-enabled-description" checked={minimapEnabled} onChange={event => onMinimapEnabledChange(event.target.checked)} />
+          </div>
+          <div className="settings-row">
+            <div>
+              <label htmlFor="settings-minimap-lines">Minimap lines</label>
+              <p id="settings-minimap-description">Show the whole file or a section that follows editor scrolling.</p>
+            </div>
+            <select id="settings-minimap-lines" aria-describedby="settings-minimap-description" value={minimapLines} disabled={!minimapEnabled} onChange={event => onMinimapLinesChange(parseMinimapLines(event.target.value))}>
+              {minimapLineOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </div>
+
           <div className="settings-row">
             <div><label htmlFor="use-editorconfig">Use project indentation rules (.editorconfig)</label><p>Tab overrides in the status bar take priority. In Auto mode, project rules take priority over the defaults below.</p></div>
             <input id="use-editorconfig" className="settings-switch" type="checkbox" checked={editorPreferences.useEditorConfig} onChange={event => onEditorChange({ ...editorPreferences, useEditorConfig: event.target.checked })} />
