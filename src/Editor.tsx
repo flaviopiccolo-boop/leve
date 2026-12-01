@@ -4,8 +4,10 @@ import { indentWithTab, isolateHistory } from '@codemirror/commands';
 import { Compartment, countColumn, EditorState, type ChangeSet, type ChangeSpec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { forEachDiagnostic, lintGutter, nextDiagnostic, setDiagnosticsEffect } from '@codemirror/lint';
-import { HighlightStyle, indentUnit, syntaxHighlighting } from '@codemirror/language';
-import { tags } from '@lezer/highlight';
+import { indentUnit, syntaxHighlighting } from '@codemirror/language';
+import { editorHighlighting } from './editorHighlighting';
+import { editorMinimap, minimapLineLimit } from './editorMinimap';
+import type { MinimapLines } from './minimapPreferences';
 import { languageName, type OpenFile } from './workspace';
 import type { EditorPreferences, IndentStyle } from './editorPreferences';
 import { editorIndentGuides } from './editorIndentGuides';
@@ -28,18 +30,6 @@ const editorTheme = (mode: Theme) => EditorView.theme({
   '&.cm-focused': { outline: 'none' },
   '.cm-panels': { backgroundColor: 'var(--chrome)', color: 'var(--text)' },
 }, { dark: themePresets[mode].scheme === 'dark' });
-
-const highlighting = HighlightStyle.define([
-  { tag: tags.keyword, color: 'var(--syntax-keyword)' },
-  { tag: tags.string, color: 'var(--syntax-string)' },
-  { tag: [tags.number, tags.bool, tags.null], color: 'var(--syntax-number)' },
-  { tag: tags.comment, color: 'var(--syntax-comment)', fontStyle: 'italic' },
-  { tag: tags.function(tags.variableName), color: 'var(--syntax-function)' },
-  { tag: tags.typeName, color: 'var(--syntax-type)' },
-  { tag: tags.propertyName, color: 'var(--syntax-property)' },
-  { tag: tags.operator, color: 'var(--text)' },
-  { tag: tags.heading, color: 'var(--accent)', fontWeight: '600' },
-]);
 
 async function loadLanguage(path: string) {
   switch (languageName(path)) {
@@ -81,9 +71,10 @@ function indentationChanges(state: EditorState, style: IndentStyle): ChangeSpec[
   return changes;
 }
 
-export default function Editor({ ref, file, jump, active, preferences, languageWorkspace, lspEnabled, lintEnabled, onProblems, onDefinition, onLanguageError, onJumpError, onChange, onSave, onSaveAs, onCursor }: {
+export default function Editor({ ref, file, jump, active, preferences, minimapEnabled, minimapLines, languageWorkspace, lspEnabled, lintEnabled, onProblems, onDefinition, onLanguageError, onJumpError, onChange, onSave, onSaveAs, onCursor }: {
   ref?: Ref<EditorHandle>;
   file: OpenFile; onChange: (path: string, changes: ChangeSet) => void;
+  minimapEnabled: boolean; minimapLines: MinimapLines;
   preferences: Omit<EditorPreferences, 'indentSize'> & { indentSize: number; tabWidth: number };
   jump?: EditorJump | null; onJumpError?: () => void;
   languageWorkspace: LanguageWorkspace | null;
@@ -97,6 +88,9 @@ export default function Editor({ ref, file, jump, active, preferences, languageW
   const { theme } = useTheme();
   const themeRef = useRef(theme); themeRef.current = theme;
   const appearance = useRef(new Compartment());
+  const minimap = useRef(new Compartment());
+  const minimapOptions = useRef({ minimapEnabled, minimapLines });
+  minimapOptions.current = { minimapEnabled, minimapLines };
   const indentation = useRef(new Compartment());
   const indentGuides = useRef(new Compartment());
   const intelligence = useRef(new Compartment());
@@ -139,6 +133,9 @@ export default function Editor({ ref, file, jump, active, preferences, languageW
   useEffect(() => {
     editor.current?.dispatch({ effects: appearance.current.reconfigure(editorTheme(theme)) });
   }, [theme]);
+  useEffect(() => {
+    if (ready && editor.current === ready) ready.dispatch({ effects: minimap.current.reconfigure(minimapEnabled ? [editorMinimap, minimapLineLimit.of(minimapLines)] : []) });
+  }, [ready, minimapEnabled, minimapLines]);
   const showIndentGuides = preferences.indentGuides !== 'off';
   useEffect(() => {
     if (ready && editor.current === ready) ready.dispatch({ effects: indentation.current.reconfigure(indentationSettings(indentSize, indentStyle, tabWidth)) });
@@ -214,7 +211,8 @@ export default function Editor({ ref, file, jump, active, preferences, languageW
       view = new EditorView({
         parent: host.current,
         state: EditorState.create({ doc: stripBom(file.content), extensions: [
-          basicSetup, appearance.current.of(editorTheme(themeRef.current)), indentation.current.of(indentationSettings(indentSize, indentStyle, tabWidth)), indentGuides.current.of([]), intelligence.current.of([]), diagnostics.current.of([]), syntaxHighlighting(highlighting), language,
+          basicSetup, appearance.current.of(editorTheme(themeRef.current)),
+          minimap.current.of(minimapOptions.current.minimapEnabled ? [editorMinimap, minimapLineLimit.of(minimapOptions.current.minimapLines)] : []), indentation.current.of(indentationSettings(indentSize, indentStyle, tabWidth)), indentGuides.current.of([]), intelligence.current.of([]), diagnostics.current.of([]), syntaxHighlighting(editorHighlighting), language,
           keymap.of([
             indentWithTab,
             { key: 'Mod-s', stopPropagation: true, run: () => { callbacks.current.onSave(file.path); return true; } },

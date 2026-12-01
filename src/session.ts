@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { IJsonModel } from 'flexlayout-react';
-import { native, readFile, type OpenFile } from './workspace';
+import { isAbsolutePath, native, readFile, type OpenFile } from './workspace';
 
 export interface Session {
   version: 1;
@@ -41,6 +41,10 @@ export async function restoreFiles(savedFiles: OpenFile[]): Promise<{ files: Rec
   const warnings: string[] = [];
   let recovered = 0;
   for (const file of savedFiles) {
+    if (native && isAbsolutePath(file.path)) {
+      try { await invoke('prepare_dropped_file', { path: file.path }); }
+      catch { /* Recovered edits remain available when the file is missing. */ }
+    }
     if (file.image) {
       // The viewer reloads from disk when its tab is shown.
       files[file.path] = file;

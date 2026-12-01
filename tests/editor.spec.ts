@@ -216,6 +216,76 @@ test('uses the configured tab width and converts leading whitespace with undo', 
   await expect.poll(() => lines.allTextContents()).toEqual(['\talpha\tvalue', '  beta', '\tgamma']);
 });
 
+test('the minimap follows navigation and remembers its visibility and line limit', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'main.py', exact: true }).click();
+  const code = page.locator('.cm-content');
+  const minimap = page.locator('.editor-minimap');
+  const viewport = minimap.locator('.editor-minimap-viewport');
+  const scroller = page.locator('.cm-scroller');
+  const scrollTop = () => scroller.evaluate(element => element.scrollTop);
+  const preview = () => minimap.locator('canvas').evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
+  const viewportHeight = () => viewport.evaluate(element => element.getBoundingClientRect().height);
+
+  await expect(viewport).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 0)');
+  const original = await preview();
+  await code.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText(Array.from({ length: 400 }, (_, index) => `\n# Line ${index + 1}`).join(''));
+  await expect.poll(preview).not.toBe(original);
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+  await expect(viewport).not.toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 0)');
+  const bottomPreview = await preview();
+  await page.keyboard.press('Control+Home');
+  await expect.poll(preview).not.toBe(bottomPreview);
+  const heightAt200 = await viewportHeight();
+  const mapBox = (await minimap.boundingBox())!;
+  const viewportBox = (await viewport.boundingBox())!;
+  await page.mouse.move(mapBox.x + 25, viewportBox.y + viewportBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(mapBox.x + 25, mapBox.y + mapBox.height, { steps: 5 });
+  await page.mouse.up();
+  const scrollEnd = await scroller.evaluate(element => element.scrollHeight - element.clientHeight);
+  await expect.poll(scrollTop).toBeGreaterThan(scrollEnd - 2);
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Editor', exact: true }).click();
+  const lines = page.getByRole('combobox', { name: 'Minimap lines' });
+  const showMinimap = page.getByRole('checkbox', { name: 'Show minimap' });
+  await expect(showMinimap).toBeChecked();
+  await expect(lines).toHaveValue('200');
+  await lines.selectOption('300');
+  await expect.poll(viewportHeight).toBeLessThan(heightAt200);
+  const heightAt300 = await viewportHeight();
+  await lines.selectOption('all');
+  await expect.poll(viewportHeight).toBeLessThan(heightAt300);
+  await page.getByRole('button', { name: 'Close settings' }).click();
+  await code.press('Control+End');
+  await expect.poll(scrollTop).toBeGreaterThan(100);
+
+  await minimap.click({ position: { x: 25, y: 2 } });
+  await expect.poll(scrollTop).toBe(0);
+  await expect(viewport).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 0)');
+
+  await page.keyboard.press('Control+s');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Editor', exact: true }).click();
+  await showMinimap.uncheck();
+  await expect(minimap).toHaveCount(0);
+  await expect(lines).toBeDisabled();
+  await page.getByRole('button', { name: 'Close settings' }).click();
+  await page.reload();
+  await expect(code).toBeVisible();
+  await expect(minimap).toHaveCount(0);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Editor', exact: true }).click();
+  await expect(showMinimap).not.toBeChecked();
+  await showMinimap.check();
+  await expect(lines).toHaveValue('all');
+  await page.getByRole('button', { name: 'Close settings' }).click();
+  await expect(minimap).toBeVisible();
+});
+
 test('finds nested files through Ctrl+P', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.statusbar')).toContainText('Recovery saved');
