@@ -4,6 +4,8 @@ import { fileName, listFiles, native, pickSaveFolder, sortEntries, type FileEntr
 import { gitStatuses, type GitDecorations } from './Git';
 import ExplorerEntryIcons from './ExplorerEntryIcons';
 import type { ExplorerPreferences } from './explorerPreferences';
+import { copyText } from './clipboard';
+import { fullProjectPath, startProjectFileDrag } from './projectFileTransfer';
 
 type StartOperation = (operation: FileOperation, returnFocus?: HTMLElement | null) => void;
 const TYPEAHEAD_TIMEOUT = 750;
@@ -13,7 +15,8 @@ function searchName(value: string) {
   return value.normalize('NFD').replace(/\p{Mark}/gu, '').toLowerCase();
 }
 
-function Tree({ path = '', depth = 0, refresh, live, reveal, decorations, preferences, onOpen, onMenu, onOperation }: {
+function Tree({ root, path = '', depth = 0, refresh, live, reveal, decorations, preferences, onOpen, onMenu, onOperation }: {
+  root: string | null;
   path?: string; depth?: number; refresh: number; live: boolean; reveal: string; decorations: GitDecorations;
   preferences: ExplorerPreferences;
   onOpen: (path: string) => void;
@@ -25,6 +28,9 @@ function Tree({ path = '', depth = 0, refresh, live, reveal, decorations, prefer
   const orderedEntries = useMemo(() => foldersFirst ? entries : sortEntries([...entries], false), [entries, foldersFirst]);
   const [expanded, setExpanded] = useState(new Set(['src']));
   const [error, setError] = useState('');
+  const dragCleanup = useRef<(() => void) | undefined>(undefined);
+  const dragged = useRef(false);
+  useEffect(() => () => dragCleanup.current?.(), []);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -107,7 +113,16 @@ function Tree({ path = '', depth = 0, refresh, live, reveal, decorations, prefer
     return <div key={entry.path}>
     <div className="tree-row" onContextMenu={event => onMenu(entry, event.clientX, event.clientY)}>
       <button className="tree-item" style={{ '--tree-indent': `${depth * 15}px` } as CSSProperties} title={entry.path} aria-expanded={entry.directory ? expanded.has(entry.path) : undefined}
-        aria-description={label} aria-keyshortcuts={onOperation ? 'Delete F2 Shift+F10' : undefined} onKeyDown={event => handleEntryKey(event, entry)} onClick={() => {
+        draggable={false} onPointerDown={event => {
+          dragged.current = false;
+          dragCleanup.current?.();
+          if (event.button !== 0 || entry.directory || !native || !root) return;
+          dragCleanup.current = startProjectFileDrag(event.nativeEvent, fullProjectPath(root, entry.path), entry.name, () => { dragged.current = true; });
+        }}
+        aria-description={label} aria-keyshortcuts={onOperation ? 'Delete F2 Shift+F10' : undefined} onKeyDown={event => handleEntryKey(event, entry)} onClick={event => {
+        const wasDragged = dragged.current;
+        dragged.current = false;
+        if (wasDragged && event.detail > 0) return;
         if (!entry.directory) onOpen(entry.path);
         else setExpanded(previous => { const next = new Set(previous); if (next.has(entry.path)) next.delete(entry.path); else next.add(entry.path); return next; });
       }}>
@@ -117,12 +132,12 @@ function Tree({ path = '', depth = 0, refresh, live, reveal, decorations, prefer
       </button>
       <button className="icon-button tree-more" aria-label={`Actions for ${entry.path}`} onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); onMenu(entry, rect.left, rect.bottom); }}><MoreHorizontal size={14} /></button>
     </div>
-    {entry.directory && expanded.has(entry.path) && <Tree path={entry.path} depth={depth + 1} refresh={refresh} live={live} reveal={reveal} decorations={decorations} preferences={preferences} onOpen={onOpen} onMenu={onMenu} onOperation={onOperation} />}
+    {entry.directory && expanded.has(entry.path) && <Tree root={root} path={entry.path} depth={depth + 1} refresh={refresh} live={live} reveal={reveal} decorations={decorations} preferences={preferences} onOpen={onOpen} onMenu={onMenu} onOperation={onOperation} />}
     </div>;
   })}</>;
 }
 
-export default function Explorer({ root, blocked, visible, refresh, reveal, decorations, preferences, onRefresh, onOpen, onFolder, onOperation }: { root: string | null; blocked: boolean; visible: boolean; refresh: number; reveal: string; decorations: GitDecorations; preferences: ExplorerPreferences; onRefresh: () => void; onOpen: (path: string) => void; onFolder: () => void; onOperation: StartOperation }) {
+export default function Explorer({ root, blocked, visible, refresh, reveal, decorations, preferences, onRefresh, onOpen, onFolder, onOperation, onCopyStatus }: { root: string | null; blocked: boolean; visible: boolean; refresh: number; reveal: string; decorations: GitDecorations; preferences: ExplorerPreferences; onRefresh: () => void; onOpen: (path: string) => void; onFolder: () => void; onOperation: StartOperation; onCopyStatus: (message: string) => void }) {
   const [menu, setMenu] = useState<{ entry: FileEntry | null; left: number; top: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuOrigin = useRef<HTMLElement | null>(null);
@@ -164,6 +179,14 @@ export default function Explorer({ root, blocked, visible, refresh, reveal, deco
     onOperation(operation, returnFocus);
   };
   const menuAction = (operation: FileOperation) => action(operation, menuOrigin.current);
+  const copyPath = async (path: string) => {
+    setMenu(null);
+    menuOrigin.current?.focus();
+    try {
+      await copyText(path);
+      onCopyStatus('Path copied.');
+    } catch { onCopyStatus('Could not copy path to the clipboard.'); }
+  };
   const openMenu = (entry: FileEntry | null, x: number, y: number) => {
     if (!enabled) return;
     const active = document.activeElement;
@@ -171,7 +194,7 @@ export default function Explorer({ root, blocked, visible, refresh, reveal, deco
     setMenu({
       entry,
       left: Math.max(8, Math.min(x, window.innerWidth - 210)),
-      top: Math.max(8, Math.min(y, window.innerHeight - 200)),
+      top: Math.max(8, Math.min(y, window.innerHeight - 260)),
     });
   };
   useEffect(() => {
@@ -198,7 +221,7 @@ export default function Explorer({ root, blocked, visible, refresh, reveal, deco
         onKeyDown={findTreeEntry}
         onPointerDown={() => { typeahead.current = null; }}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) typeahead.current = null; }}>
-        <Tree key={root ?? 'demo'} refresh={refresh} live={native && !!root && visible} reveal={reveal} decorations={decorations} preferences={preferences} onOpen={onOpen} onMenu={openMenu} onOperation={enabled ? action : undefined} />
+        <Tree root={root} key={root ?? 'demo'} refresh={refresh} live={native && !!root && visible} reveal={reveal} decorations={decorations} preferences={preferences} onOpen={onOpen} onMenu={openMenu} onOperation={enabled ? action : undefined} />
       </div>}
       <div className="explorer-root-space" onContextMenu={event => openMenu(null, event.clientX, event.clientY)} />
     </div>
@@ -210,7 +233,7 @@ export default function Explorer({ root, blocked, visible, refresh, reveal, deco
       }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
       event.preventDefault();
-      const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button'));
+      const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
       const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
       const step = event.key === 'ArrowDown' ? 1 : -1;
       buttons[(index + step + buttons.length) % buttons.length]?.focus();
@@ -222,6 +245,8 @@ export default function Explorer({ root, blocked, visible, refresh, reveal, deco
       {entry && <>
         <button autoFocus={!entry.directory} role="menuitem" aria-keyshortcuts="F2" onClick={() => menuAction({ kind: 'rename', entry })}>Rename… <small aria-hidden="true">F2</small></button>
         <button role="menuitem" aria-keyshortcuts="Delete" onClick={() => menuAction({ kind: 'delete', entry })}>Delete… <small aria-hidden="true">Delete</small></button>
+        <button role="menuitem" onClick={() => void copyPath(entry.path)}>Copy relative path</button>
+        <button role="menuitem" disabled={!root} onClick={() => { if (root) void copyPath(fullProjectPath(root, entry.path)); }}>Copy full path</button>
       </>}
     </div>}
   </div>;
