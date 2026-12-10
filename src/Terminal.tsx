@@ -4,6 +4,7 @@ import { Terminal as XTerminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { native } from './workspace';
 import { terminalTheme, useTheme } from './theme';
+import { PROJECT_FILE_DROP, quoteTerminalPath } from './projectFileTransfer';
 
 export default function Terminal({ id, shellId = 'powershell' }: { id: string; shellId?: string }) {
   const host = useRef<HTMLDivElement>(null);
@@ -14,6 +15,22 @@ export default function Terminal({ id, shellId = 'powershell' }: { id: string; s
   const pasteAction = useRef<() => void>(() => {});
   useEffect(() => { if (instance.current) instance.current.options.theme = terminalTheme(theme); }, [theme]);
   const [error, setError] = useState('');
+  useEffect(() => {
+    const element = host.current;
+    if (!element || !native) return;
+    const insert = (event: Event) => {
+      const path = (event as CustomEvent<string>).detail;
+      if (!path || !instance.current) return;
+      try {
+        const text = quoteTerminalPath(path, shellId) + ' ';
+        instance.current.focus();
+        instance.current.paste(text);
+        setError('');
+      } catch (failure) { setError(`Could not insert file path: ${String(failure)}`); }
+    };
+    element.addEventListener(PROJECT_FILE_DROP, insert);
+    return () => element.removeEventListener(PROJECT_FILE_DROP, insert);
+  }, [shellId]);
   useEffect(() => {
     if (!host.current) return;
     let disposed = false;

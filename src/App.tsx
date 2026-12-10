@@ -19,6 +19,7 @@ import ImagePreview from './ImagePreview';
 import { gitDecorations, GitCommitView, GitDiff, GitPanel, useGitStatus, type GitChange, type GitCommitSelection } from './Git';
 import WindowControls from './WindowControls';
 import Problems from './Problems';
+import TerminalList from './TerminalList';
 import SettingsDialog, { type SettingsSection } from './SettingsDialog';
 import { dockPanel, documentTabset, getTab, hiddenPanelsBorder, hidePanels, isPanelShown, navigationPanelIds, panelIds, panelTabs, restorePanelSizes, revealTab, tabsetOf, terminalTabs, terminalTabset, type PanelId } from './dockPanels';
 import { LanguageWorkspace, languageFeature, languageFeatures, languageId, type Definition, type LanguageFeature, type LanguageOptions, type Problem } from './language';
@@ -159,6 +160,7 @@ export default function App() {
   const projectPicker = useRef<HTMLButtonElement>(null);
   const [profiles, setProfiles] = useState<ShellProfile[]>(native ? [] : previewShells);
   const [terminalMenu, setTerminalMenu] = useState<{ left: number; top: number } | null>(null);
+  const [renamingTerminal, setRenamingTerminal] = useState<string | null>(null);
   const [tabMenu, setTabMenu] = useState<{ tab: TabNode; anchor: { x: number; y: number } | HTMLElement; origin: HTMLElement } | null>(null);
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<FileEntry[]>([]);
@@ -753,6 +755,20 @@ export default function App() {
     if (action) model.doAction(action);
   };
 
+  const selectTerminal = (id: string, rename = false) => {
+    const tab = getTab(model, id);
+    if (!tab || tab.getComponent() !== 'terminal') return;
+    dockPanel(model, tab);
+    if (rename) setRenamingTerminal(id);
+    else {
+      setRenamingTerminal(null);
+      requestAnimationFrame(() => {
+        const pane = appShell.current?.querySelector<HTMLElement>(`[data-terminal-id="${id}"]`);
+        if (tab.isSelected() && !pane?.querySelector('.terminal-name-input')) pane?.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea')?.focus();
+      });
+    }
+  };
+
   const openGitView = (name: string, config: { change: GitChange } | { selection: GitCommitSelection }) => {
     if (getTab(model, 'git-diff')) {
       model.doAction(Actions.updateNodeAttributes('git-diff', { name, config }));
@@ -772,7 +788,7 @@ export default function App() {
         fileOperationFocus.current = returnFocus ?? null;
         setFileOperation(operation);
         setFileError('');
-      }} />;
+      }} onCopyStatus={notify} />;
       case 'search': {
         const heading = <>
           <div className="panel-heading">SEARCH</div>
@@ -830,7 +846,15 @@ export default function App() {
       case 'problems': return <Problems key={problemsFile} file={problemsFile} problems={problems} onCopyStatus={notify} onOpen={problem => {
         void openLocation(problem.path, problem.line, problem.column);
       }} />;
-      case 'terminal': return <Suspense fallback={null}><Terminal id={node.getId()} shellId={node.getConfig()?.shellId} /></Suspense>;
+      case 'terminal': return <div className="terminal-pane" data-terminal-id={node.getId()}>
+        <Suspense fallback={null}><Terminal id={node.getId()} shellId={node.getConfig()?.shellId} /></Suspense>
+        <TerminalList entries={terminalTabs(model).map(tab => ({ id: tab.getId(), name: tab.getName(), shell: profiles.find(profile => profile.id === tab.getConfig()?.shellId)?.name ?? tab.getConfig()?.shellId ?? 'PowerShell' }))}
+          activeId={node.getId()} renamingId={node.isSelected() ? renamingTerminal : null}
+          onSelect={id => selectTerminal(id)} onStartRename={id => selectTerminal(id, true)}
+          onRename={(id, name) => { if (getTab(model, id)) model.doAction(Actions.renameTab(id, name)); setRenamingTerminal(null); }}
+          onCancelRename={() => setRenamingTerminal(null)} onClose={id => { const tab = getTab(model, id); if (tab) closeTab(tab); }}
+          onContextMenu={(id, event) => { const tab = getTab(model, id); if (tab) setTabMenu({ tab, anchor: { x: event.clientX, y: event.clientY }, origin: event.currentTarget }); }} />
+      </div>;
       default: return <div className="welcome panel-scroll"><div className="welcome-content">
         <div className="brand-mark"><Code2 size={36} strokeWidth={1.4} /></div>
         <div className="eyebrow">LESS DISTRACTION. MORE CODE.</div><h1>Room to create.</h1>
@@ -972,7 +996,10 @@ export default function App() {
       {tabMenu && model.getNodeById(tabMenu.tab.getId()) === tabMenu.tab && <PopupMenu
         anchor={tabMenu.anchor} container={tabMenu.tab.getLayoutRef() ?? undefined} returnFocusTo={tabMenu.origin}
         classNameMapper={workspaceMenuClassName}
-        title="Tab actions" items={[{ key: 'close', label: 'Close tab', icon: <X size={14} />, onSelect: () => closeTab(tabMenu.tab) }]}
+        title="Tab actions" items={[
+          ...(tabMenu.tab.getComponent() === 'terminal' ? [{ key: 'rename', label: 'Rename terminal…', onSelect: () => requestAnimationFrame(() => selectTerminal(tabMenu.tab.getId(), true)) }] : []),
+          { key: 'close', label: 'Close tab', icon: <X size={14} />, onSelect: () => closeTab(tabMenu.tab) },
+        ]}
         onClose={() => setTabMenu(null)}
       />}
     </main></div>

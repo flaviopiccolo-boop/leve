@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
+test.afterEach(async ({ page }) => { await page.close({ runBeforeUnload: false }); });
+
 async function desktop(page: Page) {
   await page.addInitScript(() => {
     let callbackId = 0;
@@ -19,14 +21,27 @@ async function desktop(page: Page) {
       unregisterCallback: () => {},
       invoke: async (command: string, args: any = {}) => {
         if (command === 'session_load') return null;
-        if (command === 'list_shells') return [{ id: 'powershell', name: 'PowerShell', available: true }];
+        if (command === 'plugin:dialog|open') return 'C:\\meu projeto';
+        if (command === 'set_workspace') return args.path;
+        if (command === 'list_directory') return args.path ? [
+          { name: "ação d'água.py", path: "src/ação d'água.py", directory: false },
+        ] : [{ name: 'src', path: 'src', directory: true }];
+        if (command === 'list_shells') return [
+          { id: 'powershell', name: 'PowerShell', available: true },
+          { id: 'cmd', name: 'CMD', available: true },
+          { id: 'git-bash', name: 'Git Bash', available: true },
+          { id: 'pwsh', name: 'PowerShell 7', available: true },
+        ];
         if (command === 'plugin:event|listen') { listeners.set(args.event, args.handler); return args.handler; }
         if (command === 'prepare_dropped_file') return args.path.replaceAll('\\', '/');
         if (command === 'read_file') return `# ${args.path}\noriginal content\n`;
         if (command === 'write_file') { fixture.saves.push(args); return; }
         if (command === 'terminal_start') { args.output.onmessage(Array.from(new TextEncoder().encode('terminal output ação\r\n\x1b[?2004h'))); return; }
         if (command === 'terminal_write') { fixture.writes.push(args.data); return; }
-        if (command === 'plugin:clipboard-manager|write_text') { fixture.copied.push(args.text); return; }
+        if (command === 'plugin:clipboard-manager|write_text') {
+          if (fixture.failClipboard) throw new Error('Clipboard busy');
+          fixture.copied.push(args.text); return;
+        }
         if (command === 'plugin:clipboard-manager|read_text') {
           if (fixture.failClipboard) throw new Error('Clipboard busy');
           return fixture.clipboard;
@@ -57,6 +72,66 @@ test('native file drops open separate tabs, preserve dirty buffers and save stan
   await expect.poll(() => page.evaluate(() => (window as any).fixture.saves)).toEqual([
     { path: 'C:/outside/first.py', content: '# C:/outside/first.py\noriginal content\n# unsaved change', expected: '# C:/outside/first.py\noriginal content\n' },
   ]);
+});
+
+test('project context menus copy relative and full paths for files and folders', async ({ page }) => {
+  await desktop(page);
+  await page.locator('.project-picker').click();
+  await page.getByRole('menuitem', { name: 'Open another folder…' }).click();
+  const file = page.getByRole('button', { name: "ação d'água.py", exact: true });
+  await expect(file).toBeVisible();
+  for (const [row, relative, full] of [
+    [file, "src/ação d'água.py", "C:\\meu projeto\\src\\ação d'água.py"],
+    [page.getByRole('button', { name: 'src', exact: true }), 'src', 'C:\\meu projeto\\src'],
+  ] as const) {
+    await row.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Copy relative path', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).fixture.copied.at(-1))).toBe(relative);
+    await row.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Copy full path', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).fixture.copied.at(-1))).toBe(full);
+  }
+  await page.evaluate(() => { (window as any).fixture.failClipboard = true; });
+  await file.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Copy relative path', exact: true }).click();
+  await expect(page.getByText('Could not copy path to the clipboard.', { exact: true })).toBeVisible();
+});
+
+for (const [shell, quoted] of [
+  ['PowerShell', "'C:\\meu projeto\\src\\ação d''água.py'"],
+  ['PowerShell 7', "'C:\\meu projeto\\src\\ação d''água.py'"],
+  ['CMD', '"C:\\meu projeto\\src\\ação d\'água.py"'],
+  ['Git Bash', "'C:/meu projeto/src/ação d'\\''água.py'"],
+] as const) test(`dragging a project file pastes its quoted full path into ${shell} without submitting`, async ({ page }) => {
+  await desktop(page);
+  await page.locator('.project-picker').click();
+  await page.getByRole('menuitem', { name: 'Open another folder…' }).click();
+  await page.getByRole('button', { name: 'New terminal', exact: true }).first().click();
+  await page.getByRole('menuitem', { name: shell, exact: true }).click();
+  const input = page.locator('.xterm-helper-textarea');
+  await expect(input).toBeFocused();
+  await page.keyboard.type('python ');
+  await page.evaluate(() => { (window as any).fixture.writes = []; });
+  await page.getByRole('button', { name: "ação d'água.py", exact: true }).dragTo(page.locator('.terminal-host'));
+  await expect.poll(() => page.evaluate(() => (window as any).fixture.writes)).toEqual([
+    `\x1b[200~${quoted} \x1b[201~`,
+  ]);
+  await expect(input).toBeFocused();
+  await expect(page.getByRole('tab', { name: "ação d'água.py", exact: true })).toHaveCount(0);
+  if (shell === 'PowerShell') {
+    const source = await page.getByRole('button', { name: "ação d'água.py", exact: true }).boundingBox();
+    const target = await page.locator('.terminal-host').boundingBox();
+    await page.mouse.move(source!.x + 20, source!.y + source!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(target!.x + 50, target!.y + 50, { steps: 5 });
+    await expect(page.locator('.terminal-file-drop-target')).toHaveCount(1);
+    await expect(page.locator('.project-file-drag-preview')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await expect(page.locator('.project-file-drag-preview')).toHaveCount(0);
+    await expect(page.locator('.terminal-file-drop-target')).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => (window as any).fixture.writes)).toEqual([`\x1b[200~${quoted} \x1b[201~`]);
+  }
 });
 
 test('browser file drop cannot insert file contents into the open editor', async ({ page }) => {

@@ -47,6 +47,8 @@ npm run desktop
 
 Click **+** and choose a shell to start a focused terminal session. Sessions use the project folder when one is open, or your home folder otherwise. Press Ctrl and the backtick key to start PowerShell directly. Leve opens with an empty terminal panel.
 
+The list on the right shows all open terminals alongside the top tabs. Click a terminal to select it, or use its close button to end the session. Rename a terminal by double-clicking its list entry, pressing **F2** while the entry is focused, clicking its pencil button, or choosing **Rename terminal…** from the list or top-tab context menu. **Enter** or leaving the input saves the name; **Escape** cancels. Selecting and renaming preserve the running session. File and terminal tabs use separate backgrounds, with a subtle border on the selected tab.
+
 The terminal uses xterm.js in the frontend and portable-pty/ConPTY in Rust. Supported profiles are **PowerShell**, **CMD**, **Git Bash**, and **PowerShell 7**. The desktop app detects installed shells from PATH and common installation locations; unavailable profiles are disabled. Git Bash requires Git for Windows, and PowerShell 7 requires its separate installation. Reopen the picker to refresh detection. The web preview lets you try the picker and tabs without running commands or determining actual availability.
 
 PowerShell loads your profile and imports PSReadLine when installed and uses UTF-8 input/output. CMD disables AutoRun and switches to UTF-8. Git Bash runs as an interactive login shell and preserves the project directory. The frontend answers cursor-position queries during startup. Workspace paths are converted to a shell-compatible format when possible, so local batch files can retain the correct working directory. Terminal tabs are removed when loading a saved layout; new sessions are always created explicitly through **+** or the keyboard shortcut. Startup errors remain visible in the terminal tab instead of showing a Start button. Browser terminal tabs show an explicit preview message and cannot execute local commands.
@@ -59,7 +61,7 @@ In the desktop app, drop one or more files anywhere in the window to open their 
 
 Closing a terminal tab, resetting the layout, changing projects, or exiting the app ends the corresponding sessions. Processes that detach from a session may continue running.
 
-Native Windows file drag-and-drop is disabled in the WebView to allow HTML panel dragging. Projects are opened through the folder picker.
+Drag a file from the project's Explorer into a terminal to insert its full path with quoting for the selected shell, without running a command. The Explorer context menu also offers **Copy relative path** and **Copy full path** for files and folders. Projects are opened through the folder picker.
 
 ## File management and project search
 
