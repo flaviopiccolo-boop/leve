@@ -28,6 +28,7 @@ async function nativeBridge(page: Page) {
         if (command === 'list_directory') return [
           { name: 'main.py', path: 'main.py', directory: false },
           ...(localStorage.getItem('test-other-file') !== null ? [{ name: 'other.py', path: 'other.py', directory: false }] : []),
+          ...[localStorage.getItem('test-extra-name')].flatMap(name => name ? [{ name, path: name, directory: false }] : []),
         ];
         const diskKey = args.path === 'other.py' ? 'test-other-file' : 'test-disk-content';
         if (command === 'read_file' && args.path.endsWith('.editorconfig')) {
@@ -160,6 +161,20 @@ test('applies EditorConfig indentation and allows overriding one tab', async ({ 
   await settings.getByRole('button', { name: 'Close settings' }).click();
   await expect(indentation.locator('option:checked')).toHaveText('Auto · Spaces: 2');
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('leve.editor.v1')!).useEditorConfig)).toBe(false);
+});
+
+test('an EditorConfig pattern that is slow to match does not freeze the app', async ({ page }) => {
+  await nativeBridge(page);
+  await page.goto('/');
+  const name = `${'a'.repeat(60)}.b`;
+  await page.evaluate(name => {
+    localStorage.setItem('test-extra-name', name);
+    localStorage.setItem('test-config:.editorconfig', `[${'a*'.repeat(20)}c]\nindent_size = 8\n[*.b]\nindent_style = space\nindent_size = 3`);
+  }, name);
+  await page.getByRole('button', { name: 'File', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Open folder…', exact: true }).click();
+  await page.getByRole('button', { name, exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'File indentation' }).locator('option:checked')).toHaveText('Auto · Spaces: 3');
 });
 
 test('Save All saves other tabs when one file conflicts and allows retrying', async ({ page }) => {
