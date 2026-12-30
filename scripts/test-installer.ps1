@@ -44,13 +44,16 @@ try {
     if ($process.HasExited) { throw 'Leve closed right after starting.' }
 } finally { if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() } }
 
-# A missing WebView2 must show an error window instead of closing silently.
-$env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = Join-Path $env:TEMP 'leve-missing-webview2'
+# A startup failure must show an error window instead of closing silently.
+# WebView2 cannot create its data folder below a file.
+$blocker = New-TemporaryFile
+$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $blocker.FullName 'data'
 $process = Start-Process $app -PassThru
 try { Wait-Title $process 'Leve needs to close' }
 finally {
-    Remove-Item Env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER
+    Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER
     if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+    Remove-Item $blocker
 }
 
 Start-Process $uninstaller '/S' -Wait

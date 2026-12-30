@@ -240,8 +240,10 @@ fn show_fatal_errors() {
         let details = info.payload().downcast_ref::<String>().map(String::as_str)
             .or_else(|| info.payload().downcast_ref::<&str>().copied())
             .unwrap_or("Unknown error");
+        // Tauri already explains a missing WebView2 Runtime in its own message.
+        if details.contains("webview runtime not installed") { return; }
         let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let text = wide(&format!("Leve ran into a problem and needs to close.\n\n{details}\n\nIf this happens every time you open Leve, repair or reinstall Microsoft Edge WebView2 Runtime."));
+        let text = wide(&format!("Leve ran into a problem and needs to close.\n\n{details}\n\nIf this happens every time you open Leve, repair Microsoft Edge WebView2 Runtime in Windows Settings."));
         let title = wide("Leve needs to close");
         // SAFETY: both strings are null-terminated and outlive the call. A null owner is allowed.
         unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND); }
