@@ -241,7 +241,7 @@ fn show_fatal_errors() {
             .or_else(|| info.payload().downcast_ref::<&str>().copied())
             .unwrap_or("Unknown error");
         // Tauri already explains a missing WebView2 Runtime in its own message.
-        if details.contains("webview runtime not installed") { return; }
+        if details.contains("Could not find the webview runtime") { return; }
         let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
         let text = wide(&format!("Leve ran into a problem and needs to close.\n\n{details}\n\nIf this happens every time you open Leve, repair Microsoft Edge WebView2 Runtime in Windows Settings."));
         let title = wide("Leve needs to close");
