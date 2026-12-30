@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { Actions, BorderNode, DockLocation, Layout, Model, PopupMenu, TabNode, TabSetNode, type Action, type IJsonModel } from 'flexlayout-react';
 import { Blocks, Check, ChevronDown, Code2, FileCode2, Files, Folder, FolderOpen, GitBranch, LayoutTemplate, PanelLeft, PanelLeftClose, Plus, Search, Settings2, TerminalSquare, X } from 'lucide-react';
 import { confirm as confirmDialog } from '@tauri-apps/plugin-dialog';
@@ -14,6 +15,7 @@ import { resolveIndentation, useEditorConfigs } from './editorConfig';
 import { applyTextChanges, convertLineEndings, lineEndingLabel, preferredLineEnding } from './lineEndings';
 import { convertEncoding, textEncoding, type TextEncoding } from './textEncoding';
 import { loadMinimapEnabled, loadMinimapLines, saveMinimapEnabled, saveMinimapLines } from './minimapPreferences';
+import { useExternalChanges } from './externalChanges';
 import ContentSearch from './ContentSearch';
 import ImagePreview from './ImagePreview';
 import { gitDecorations, GitCommitView, GitDiff, GitPanel, useGitStatus, type GitChange, type GitCommitSelection } from './Git';
@@ -140,6 +142,7 @@ export default function App() {
   const switchingBranch = branchOperation !== null;
   const branchBusy = useRef(false);
   const [bufferVersions, setBufferVersions] = useState<Record<string, number>>({});
+  const [diskVersions, setDiskVersions] = useState<Record<string, number>>({});
   const [notice, setNotice] = useState<{ message: string; persistent: boolean } | null>(null);
   const [settings, setSettings] = useState<SettingsSection | null>(null);
   const [explorerPreferences, setExplorerPreferences] = useState(loadExplorerPreferences);
@@ -460,6 +463,25 @@ export default function App() {
     } catch (error) { notify(`Could not reopen file: ${String(error)}`); }
     finally { fileBusyRef.current = false; setFileBusy(false); }
   };
+
+  const updateFromDisk = (file: OpenFile, change: Partial<OpenFile>) => {
+    const updated = { ...filesRef.current, [file.path]: { ...file, ...change } };
+    filesRef.current = updated;
+    setFiles(updated);
+    refreshGit();
+  };
+  const externalChanges = useExternalChanges({
+    files: filesRef,
+    enabled: sessionReady && !recoveryBlocked && !switchingProject && !closing,
+    busy: path => fileBusyRef.current || saving.current.has(path),
+    // Update the editor in the same step, before another key press can reach the old text.
+    reload: (file, content) => flushSync(() => {
+      updateFromDisk(file, { content, saved: content, lineEnding: undefined });
+      setDiskVersions(previous => ({ ...previous, [file.path]: (previous[file.path] ?? 0) + 1 }));
+    }),
+    markSaved: file => updateFromDisk(file, { saved: file.content }),
+    reloadImage: path => setBufferVersions(previous => ({ ...previous, [path]: (previous[path] ?? 0) + 1 })),
+  });
 
   const canSaveAs = !!activeFile && !activeImage && !recoveryBlocked && !switchingProject && !closing;
   const openSaveAs = (path = activeFile, kind: 'saveAs' | 'saveCopyAs' = 'saveAs') => {
@@ -831,19 +853,24 @@ export default function App() {
           ? <p className="panel-description">Reopen the project to preview this image.</p>
           : <ImagePreview key={bufferKey} path={file.path} name={file.name} root={root} />;
         const feature = languageFeature(languageId(file.path));
-        return <Suspense fallback={<p className="panel-description">Loading editor…</p>}><Editor key={bufferKey} ref={activeFile === file.path ? activeEditor : undefined} file={file} jump={jump?.path === file.path ? jump : null}
+        return <Suspense fallback={<p className="panel-description">Loading editor…</p>}><Editor key={bufferKey} ref={activeFile === file.path ? activeEditor : undefined} file={file} diskVersion={diskVersions[file.path] ?? 0} jump={jump?.path === file.path ? jump : null}
           active={activeFile === file.path} minimapEnabled={minimapEnabled} minimapLines={minimapLines} preferences={{ ...editorPreferences, ...(file.indentation ?? resolveIndentation(editorPreferences, editorConfigs?.get(file.path))) }} languageWorkspace={languageWorkspace}
           lspEnabled={!isAbsolutePath(file.path) && !!feature && languageOptions[feature]}
           lintEnabled={!isAbsolutePath(file.path) && languageOptions.eslint && (feature === 'typescript' || feature === 'javascript')}
           onProblems={reportProblems} onDefinition={goToDefinition} onLanguageError={notify}
           onJumpError={() => notify('This search result no longer matches the open file. Save or reopen the file, then search again.')}
-          onChange={(path, changes) => setFiles(previous => {
-            if (!Object.hasOwn(previous, path)) return previous;
-            const file = previous[path];
-            const lineEnding = file.lineEnding ?? preferredLineEnding(file.content);
-            const content = applyTextChanges(file.content, changes, lineEnding);
-            return { ...previous, [path]: { ...file, content, lineEnding } };
-          })}
+          onChange={(path, changes) => {
+            const edit = (previous: Record<string, OpenFile>) => {
+              if (!Object.hasOwn(previous, path)) return previous;
+              const file = previous[path];
+              const lineEnding = file.lineEnding ?? preferredLineEnding(file.content);
+              const content = applyTextChanges(file.content, changes, lineEnding);
+              return { ...previous, [path]: { ...file, content, lineEnding } };
+            };
+            // A disk check can run before the next render, and it must see this edit.
+            filesRef.current = edit(filesRef.current);
+            setFiles(edit);
+          }}
           onSave={path => void saveFile(path)} onSaveAs={openSaveAs} onCursor={(line, col) => setPosition({ line, col })} /></Suspense>;
       }
       case 'problems': return <Problems key={problemsFile} file={problemsFile} problems={problems} onCopyStatus={notify} onOpen={problem => {
@@ -957,6 +984,11 @@ export default function App() {
         if (accepted) { setRecoveryLocked(false); setRecoveryError(''); }
       }}>Start a new session</button>}
       {!recoveryBlocked && !recoveryError && <button className="icon-button" aria-label="Dismiss recovery warning" onClick={() => setRecoveryWarning('')}><X size={15} /></button>}
+    </div>}
+    {externalChanges.conflicts.length > 0 && <div className="recovery-banner" role="alert">
+      <span>{externalChanges.conflicts.map(file => file.name).join(', ')} changed on disk. Your unsaved edits were kept, and saving will not overwrite the new version.</span>
+      {externalChanges.conflicts.map(file => <button key={file.path} className="button" title={file.path} onClick={() => void reopenTextFile(file.path)}>Reload {file.name}</button>)}
+      <button className="icon-button" aria-label="Dismiss disk change warning" onClick={externalChanges.dismiss}><X size={15} /></button>
     </div>}
     <div className="workspace" inert={switchingBranch}><aside className="activity-bar" aria-label="Navigation">
       <button title="Explorer" className="activity-button" aria-pressed={navigationSelected('explorer')} onClick={() => showPanel('explorer')}><Files size={19} /></button>

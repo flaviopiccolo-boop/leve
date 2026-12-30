@@ -387,6 +387,8 @@ test('moves the explorer to the right and restores the saved layout on reload', 
   const welcome = await page.locator('.welcome').boundingBox();
   expect(explorer!.x).toBeGreaterThan(welcome!.x);
   await page.reload();
+  // Restoring the session replaces the layout, so measure it afterwards.
+  await expect(page.locator('.session-loading')).toHaveCount(0);
   const restoredExplorer = await page.locator('.explorer').boundingBox();
   const restoredEditor = await page.locator('.welcome').boundingBox();
   expect(restoredExplorer!.x).toBeGreaterThan(restoredEditor!.x);

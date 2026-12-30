@@ -73,6 +73,8 @@ Open PNG, JPEG, WebP, GIF, BMP, ICO, or AVIF files from Explorer or **Ctrl+P** t
 
 Renaming a file or folder updates affected open tabs and keeps unsaved edits and their disk baselines. The editor is recreated for a renamed path, so its undo history resets. Deleting an entry requires explicit confirmation, warns about affected unsaved buffers, permanently removes the disk entry, and closes affected tabs. Deletion does not use the Recycle Bin. Duplicate names never overwrite existing entries. Mutations reject paths outside the project, reserved Windows names, links/junctions, and changes to the project root. Folder deletion preflights up to 100,000 entries and 100 levels; larger or linked trees must be handled in Windows Explorer. Filesystem operations are not transactional against concurrent external filesystem changes; a failed recursive deletion may have removed some entries, so buffers are retained and the tree refreshes on error.
 
+Leve checks open files for changes made by other programs. A file without unsaved edits reloads in place, keeping the cursor and undo history. If it has unsaved edits, Leve keeps them, shows a warning, and offers to reload the file from disk. Files deleted outside Leve stay open.
+
 Press **Ctrl+Shift+F**, or choose **Search → Contents**, to search saved project files. **Match case** toggles case-sensitive matching. Results show path, line, column, and a text preview. Clicking opens the file and selects the match. If an open buffer has changed at that location, Leve keeps the buffer and asks you to save or reopen it and search again. **Search again** refreshes after disk changes. **Ctrl+P** continues to find file names and paths.
 
 Native content searches run on a background worker and cancel when the query changes or the panel closes. Limits are 500 results, 5,000 files, 20,000 visited entries, 64 MB read, five seconds, 15 directory levels, and 1 MB per file. Reaching a budget produces an explicit partial-results notice. Binary, non-UTF-8, inaccessible, and linked entries are skipped. Common dependency and build folders are excluded (`.git`, `node_modules`, `target`, `.venv`, `venv`, `__pycache__`, `dist`, `build`, `.next`, `.idea`); `.gitignore` rules are not parsed. Searches use literal text of 1–256 characters on a single line. Save edits before searching. The browser demo supports file management and search in memory; these filesystem changes reset on reload.
@@ -123,7 +125,7 @@ Recovery snapshots are written atomically. A previous valid snapshot is kept in 
 
 Each open window keeps its own snapshot. The first uses `session.json`, and additional windows use `session-2.json`, `session-3.json`, and so on. If a closed window left unsaved edits, Leve tells you at startup; open another window to recover them.
 
-On startup, the last project, open file tabs, active file, and docking layout are restored. Unmodified files are read again from disk. Unsaved buffers retain their original disk baseline, so external edits are detected before saving; if the recovered text already matches the disk, it is treated as saved. Missing project folders keep the recovered buffers available with a **Retry recovery** action. Invalid recovery data is preserved until the user explicitly starts a new session.
+On startup, the last project, open file tabs, active file, and docking layout are restored. Unmodified files are read again from disk. Unsaved buffers retain their original disk baseline, so external edits are detected; if the recovered text already matches the disk, it is treated as saved. Missing project folders keep the recovered buffers available with a **Retry recovery** action. Invalid recovery data is preserved until the user explicitly starts a new session.
 
 The status bar shows **Recovery pending**, **Recovery saved**, or **Recovery unavailable**. Write failures display an error and a retry action. A sudden failure can lose edits made since the last completed checkpoint. Native snapshots support up to 100 files, 4 MB per file, and 32 MB total including the saved baselines and layout. Browser storage limits depend on the browser. Undo history and cursor positions are not restored across restarts.
 
@@ -133,7 +135,7 @@ The status bar shows **Recovery pending**, **Recovery saved**, or **Recovery una
 - UTF-8 text files up to 4 MB. Editing may normalize line endings to LF. Binary files are rejected.
 - No debugging, extensions, or automatic updates. Go to Definition is limited to files inside the open workspace.
 - Project content search covers saved files with the documented exclusions and limits. Use Ctrl+F to search the active buffer, including unsaved edits.
-- No automatic filesystem watching. Refresh the tree manually. A save conflict requires copying your changes and reopening the file.
+- Open files are checked for external changes every 1.5 seconds rather than watched. A save conflict requires copying your changes and reloading the file; there is no merge view.
 - Recovery restores the most recent completed checkpoint; it is not a substitute for saving project files or version control.
 - Conflict detection is not a transactional lock against another process writing at the same instant.
 - Real folders and shells are available only in the desktop app. There is a limit of 16 simultaneous terminal sessions and no automatic reconnection or restart after a shell exits.
@@ -214,6 +216,7 @@ Leve uses Tauri 2 and Rust for native operations, React and TypeScript for the i
 - `src/Terminal.tsx`: terminal frontend and Rust communication.
 - `src/shells.ts`: terminal profile types and preview data.
 - `src/workspace.ts`: workspace access and browser demo.
+- `src/externalChanges.ts`: detection of changes made to open files outside Leve.
 - `src/session.ts`: session checkpoint coordination and file reconciliation during recovery.
 - `src-tauri/src/main.rs`: local operations, saving, and PTY sessions.
 - `src-tauri/src/shells.rs`: installed-shell discovery and launch configuration.

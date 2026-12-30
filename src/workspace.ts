@@ -82,6 +82,14 @@ export async function readFile(path: string): Promise<string> {
   if (typeof content !== 'string') throw new Error('Open this file with the image viewer.');
   return content;
 }
+/** Values that change with each file on disk, or null for files that cannot be accessed. */
+export async function fileStamps(paths: string[]): Promise<(string | null)[]> {
+  if (native) return invoke<(string | null)[]>('file_stamps', { paths });
+  return paths.map(path => {
+    const content = Object.hasOwn(demo, path) ? demo[path] : null;
+    return content && typeof content === 'object' ? content.imageUrl : content;
+  });
+}
 export async function readImage(path: string, root: string | null): Promise<Blob> {
   if (native && (root || isAbsolutePath(path))) {
     const bytes = await invoke<ArrayBuffer | number[]>('read_image', { path, expectedRoot: root ?? '' });
