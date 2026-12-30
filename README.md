@@ -209,7 +209,12 @@ Each column shows the median of five runs. Content search found the expected mat
 
 Leve uses Tauri 2 and Rust for native operations, React and TypeScript for the interface, CodeMirror 6 for editing, and FlexLayout for docking.
 
-- `src/App.tsx`: application shell, docking, navigation, and file state.
+- `src/App.tsx`: application shell that connects the panels, project state, and file operations.
+- `src/layout.ts`: default docking layout, saved layouts, and file tab lookup.
+- `src/recovery.ts`: session restore, checkpoints, and saving before the window closes.
+- `src/fileSaving.ts`: saving, reopening, and refreshing open files.
+- `src/TitleBar.tsx`, `src/StatusBar.tsx`: window title bar with its menus, and the status bar controls.
+- `src/SearchPanel.tsx`, `src/Welcome.tsx`, `src/ProjectMenu.tsx`, `src/TerminalMenu.tsx`: the remaining panels and menus.
 - `src/Editor.tsx`: CodeMirror integration and language loading.
 - `src/Explorer.tsx`: file tree, entry menus, and mutation dialogs.
 - `src/ContentSearch.tsx`: cancellable project content search UI.

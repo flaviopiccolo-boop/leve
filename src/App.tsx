@@ -1,132 +1,47 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { flushSync } from 'react-dom';
-import { Actions, BorderNode, DockLocation, Layout, Model, PopupMenu, TabNode, TabSetNode, type Action, type IJsonModel } from 'flexlayout-react';
-import { Blocks, Check, ChevronDown, Code2, FileCode2, Files, Folder, FolderOpen, GitBranch, LayoutTemplate, PanelLeft, PanelLeftClose, Plus, Search, Settings2, TerminalSquare, X } from 'lucide-react';
+import { Actions, DockLocation, Layout, Model, PopupMenu, TabNode, type Action } from 'flexlayout-react';
+import { Files, GitBranch, Plus, Search, Settings2, TerminalSquare, X } from 'lucide-react';
 import { confirm as confirmDialog } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { loadShells, previewShells, type ShellProfile } from './shells';
-import { hasWaitingSession, loadSession, restoreFiles, saveSession, type Session } from './session';
 import { loadProjects, rememberProject, sameProject } from './projects';
 import { version } from '../package.json';
 import Explorer, { FileDialog, type FileDialogOperation } from './Explorer';
 import { loadExplorerPreferences, saveExplorerPreferences } from './explorerPreferences';
-import { indentSizes, loadEditorPreferences, saveEditorPreferences } from './editorPreferences';
+import { loadEditorPreferences, saveEditorPreferences } from './editorPreferences';
 import { resolveIndentation, useEditorConfigs } from './editorConfig';
-import { applyTextChanges, convertLineEndings, lineEndingLabel, preferredLineEnding } from './lineEndings';
-import { convertEncoding, textEncoding, type TextEncoding } from './textEncoding';
+import { applyTextChanges, preferredLineEnding } from './lineEndings';
 import { loadMinimapEnabled, loadMinimapLines, saveMinimapEnabled, saveMinimapLines } from './minimapPreferences';
-import { useExternalChanges } from './externalChanges';
-import ContentSearch from './ContentSearch';
+import { defaultLanguageOptions, loadLanguageProjects, saveLanguageProjects } from './languagePreferences';
+import { useFileDrop } from './fileDrop';
+import { useFileSaving } from './fileSaving';
+import { fileTab, initialLayout, loadLayout, saveLayout, selectedFile } from './layout';
+import { useRecovery, type WorkspaceState } from './recovery';
+import SearchPanel, { useFileSearch, type SearchMode } from './SearchPanel';
 import ImagePreview from './ImagePreview';
 import { gitDecorations, GitCommitView, GitDiff, GitPanel, useGitStatus, type GitChange, type GitCommitSelection } from './Git';
-import WindowControls from './WindowControls';
 import Problems from './Problems';
+import ProjectMenu from './ProjectMenu';
+import StatusBar from './StatusBar';
 import TerminalList from './TerminalList';
+import TerminalMenu from './TerminalMenu';
+import TitleBar, { TitleMenu, type OpenTitleMenu } from './TitleBar';
+import Welcome from './Welcome';
+import { workspaceMenuClassName } from './workspaceMenu';
 import SettingsDialog, { type SettingsSection } from './SettingsDialog';
-import { dockPanel, documentTabset, getTab, hiddenPanelsBorder, hidePanels, isPanelShown, navigationPanelIds, panelIds, panelTabs, restorePanelSizes, revealTab, tabsetOf, terminalTabs, terminalTabset, type PanelId } from './dockPanels';
-import { LanguageWorkspace, languageFeature, languageFeatures, languageId, type Definition, type LanguageFeature, type LanguageOptions, type Problem } from './language';
+import { dockPanel, documentTabset, getTab, hidePanels, isPanelShown, navigationPanelIds, panelIds, panelTabs, restorePanelSizes, revealTab, tabsetOf, terminalTabs, terminalTabset, type PanelId } from './dockPanels';
+import { LanguageWorkspace, languageFeature, languageId, type Definition, type LanguageFeature, type Problem } from './language';
 import type { EditorHandle, EditorJump } from './Editor';
-import { activateWorkspace, fileName, indexFiles, isAbsolutePath, isImagePath, languageName, mutateEntry, native, pickWorkspace, readFile, saveFileAs, withinEntry, writeFile, type FileEntry, type OpenFile } from './workspace';
+import { activateWorkspace, fileName, isAbsolutePath, isImagePath, mutateEntry, native, pickWorkspace, readFile, saveFileAs, withinEntry, type OpenFile } from './workspace';
 
-const LAYOUT_KEY = 'leve.layout.v1';
-const LANGUAGE_KEY = 'leve.language-projects.v1';
-const titleMenuNames = ['File', 'Edit', 'View', 'Settings'] as const;
-const hasUnsavedText = (file: OpenFile) => !file.image && file.content !== file.saved;
-const workspaceMenuClassName = (name: string) => `${name} ${name.replace('flexlayout__', 'workspace-menu-')}`;
-type LanguagePreference = { path: string; options: LanguageOptions };
-const defaultLanguageOptions: LanguageOptions = { python: false, typescript: false, javascript: false, eslint: false };
-const featureKeys = Object.keys(languageFeatures) as LanguageFeature[];
-function languageProjects(): LanguagePreference[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(LANGUAGE_KEY) ?? '[]');
-    if (!Array.isArray(saved)) return [];
-    return saved.flatMap(item => {
-      if (typeof item === 'string') return [{ path: item, options: { python: true, typescript: true, javascript: true, eslint: true } }];
-      if (!item || typeof item.path !== 'string' || !item.options) return [];
-      const options = { ...defaultLanguageOptions };
-      for (const feature of featureKeys) options[feature] = item.options[feature] === true;
-      return [{ path: item.path, options }];
-    });
-  } catch { return []; }
-}
 const Editor = lazy(() => import('./Editor'));
 const Terminal = lazy(() => import('./Terminal'));
-function fileTab(model: Model, path: string): TabNode | undefined {
-  let found: TabNode | undefined;
-  model.visitNodes(node => { if (node instanceof TabNode && node.getComponent() === 'file' && node.getConfig()?.path === path) found = node; });
-  return found;
-}
-
-function selectedFile(model: Model, previous: string): string {
-  const active = model.getActiveTabset()?.getSelectedNode();
-  if (active?.getComponent() === 'file') return active.getConfig().path;
-  if (active?.getComponent() === 'git-diff') return '';
-
-  // Clicking a utility panel keeps the selected editor as the active file.
-  const previousTab = previous ? fileTab(model, previous) : undefined;
-  const parent = previousTab?.getParent();
-  if ((parent instanceof TabSetNode || parent instanceof BorderNode) && parent.getSelectedNode() === previousTab) return previous;
-
-  const document = documentTabset(model)?.getSelectedNode();
-  return document?.getComponent() === 'file' ? document.getConfig().path : '';
-}
-// FlexLayout only removes empty tabsets that are closeable. Hide the group close button separately.
-const tabsetCleanup = { tabSetEnableClose: true, tabSetEnableCloseButton: false, tabSetEnableDeleteWhenEmpty: true };
-const initialLayout = (): IJsonModel => ({
-  global: { ...tabsetCleanup, tabEnableRename: false, tabSetMinWidth: 170, tabSetMinHeight: 100, tabSetEnableMaximize: true },
-  borders: [hiddenPanelsBorder()],
-  layout: { type: 'row', weight: 100, children: [
-    { type: 'tabset', id: 'navigation', weight: 20, children: [
-      panelTabs.explorer, panelTabs.search, panelTabs.git,
-    ] },
-    { type: 'row', weight: 80, children: [
-      { type: 'tabset', id: 'documents', weight: 73, children: [
-        { type: 'tab', id: 'welcome', name: 'Welcome', component: 'welcome', enableClose: false },
-      ] },
-      { type: 'tabset', id: 'terminals', weight: 27, children: [panelTabs.problems] },
-    ] },
-  ] },
-});
-
-function loadLayout(savedLayout?: IJsonModel, restoredFiles?: Set<string>) {
-  try {
-    const raw = savedLayout ? JSON.stringify(savedLayout) : localStorage.getItem(LAYOUT_KEY);
-    if (raw) {
-      const json = JSON.parse(raw) as IJsonModel;
-      json.global = { ...json.global, ...tabsetCleanup };
-      // Restore validated file buffers and leave terminal sessions and diff views closed.
-      const panelNames: Record<string, string> = { explorer: 'Explorer', search: 'Search', welcome: 'Welcome' };
-      const clean = (node: { type?: string; children?: any[]; component?: string; selected?: number; name?: string; enableDeleteWhenEmpty?: boolean }) => {
-        if (node.type === 'tabset') delete node.enableDeleteWhenEmpty;
-        if (node.component && panelNames[node.component]) node.name = panelNames[node.component];
-        if (node.children) node.children = node.children.filter(n => n.component !== 'terminal' && n.component !== 'git-diff' && (n.component !== 'file' || restoredFiles?.has(n.config?.path)));
-        if (node.selected !== undefined) node.selected = 0;
-        node.children?.forEach(clean);
-      };
-      clean(json.layout);
-      json.borders ??= [];
-      if (!json.borders.some(border => border.location === 'left')) json.borders.push(hiddenPanelsBorder());
-      json.borders.forEach(clean);
-      const model = Model.fromJson(json);
-      if (model.getNodeById('explorer') && model.getNodeById('search') && documentTabset(model)) {
-        if (!model.getNodeById('problems') && model.getNodeById('terminals')) {
-          model.doAction(Actions.addNode(panelTabs.problems, 'terminals', DockLocation.CENTER, 0));
-        }
-        const navigation = tabsetOf(getTab(model, 'explorer')) ?? tabsetOf(getTab(model, 'search'));
-        if (!model.getNodeById('git') && navigation) {
-          model.doAction(Actions.addNode(panelTabs.git, navigation.getId(), DockLocation.CENTER, -1, false));
-        }
-        return model;
-      }
-    }
-  } catch { /* Fall back to the standard layout if stored data is incompatible. */ }
-  return Model.fromJson(initialLayout());
-}
 
 export default function App() {
   const [model, setModel] = useState(loadLayout);
+  const modelRef = useRef(model); modelRef.current = model;
   const [root, setRoot] = useState<string | null>(null);
-  const [enabledLanguageProjects, setEnabledLanguageProjects] = useState(languageProjects);
+  const [enabledLanguageProjects, setEnabledLanguageProjects] = useState(loadLanguageProjects);
   const [problemsByFile, setProblemsByFile] = useState<Record<string, Problem[]>>({});
   const [fileOperation, setFileOperation] = useState<FileDialogOperation | null>(null);
   const fileOperationFocus = useRef<HTMLElement | null>(null);
@@ -141,8 +56,6 @@ export default function App() {
   const [branchOperation, setBranchOperation] = useState<'switch' | 'pull' | null>(null);
   const switchingBranch = branchOperation !== null;
   const branchBusy = useRef(false);
-  const [bufferVersions, setBufferVersions] = useState<Record<string, number>>({});
-  const [diskVersions, setDiskVersions] = useState<Record<string, number>>({});
   const [notice, setNotice] = useState<{ message: string; persistent: boolean } | null>(null);
   const [settings, setSettings] = useState<SettingsSection | null>(null);
   const [explorerPreferences, setExplorerPreferences] = useState(loadExplorerPreferences);
@@ -155,9 +68,8 @@ export default function App() {
   useEffect(() => saveMinimapEnabled(minimapEnabled), [minimapEnabled]);
   const [projects, setProjects] = useState(loadProjects);
   const [projectMenu, setProjectMenu] = useState(false);
-  const [titleMenu, setTitleMenu] = useState<{ name: (typeof titleMenuNames)[number]; origin: HTMLButtonElement } | null>(null);
+  const [titleMenu, setTitleMenu] = useState<OpenTitleMenu | null>(null);
   const activeEditor = useRef<EditorHandle | null>(null);
-  const [encodingMenu, setEncodingMenu] = useState<{ path: string; origin: HTMLButtonElement } | null>(null);
   const appShell = useRef<HTMLDivElement>(null);
   const [switchingProject, setSwitchingProject] = useState(false);
   const projectPicker = useRef<HTMLButtonElement>(null);
@@ -165,35 +77,29 @@ export default function App() {
   const [terminalMenu, setTerminalMenu] = useState<{ left: number; top: number } | null>(null);
   const [renamingTerminal, setRenamingTerminal] = useState<string | null>(null);
   const [tabMenu, setTabMenu] = useState<{ tab: TabNode; anchor: { x: number; y: number } | HTMLElement; origin: HTMLElement } | null>(null);
-  const [query, setQuery] = useState('');
-  const [matches, setMatches] = useState<FileEntry[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [searchMode, setSearchMode] = useState<'files' | 'contents'>('files');
+  const [searchMode, setSearchMode] = useState<SearchMode>('files');
   const [jump, setJump] = useState<EditorJump | null>(null);
   const [position, setPosition] = useState({ line: 1, col: 1 });
   const [activeFile, setActiveFile] = useState('');
   const activeDocument = Object.hasOwn(files, activeFile) ? files[activeFile] : undefined;
   const activeImage = activeDocument?.image === true;
-  const activeContent = activeDocument?.content ?? '';
-  const activeLineEnding = activeDocument?.lineEnding;
-  const lineEndings = useMemo(() => lineEndingLabel(activeContent, activeLineEnding), [activeContent, activeLineEnding]);
-  const [sessionReady, setSessionReady] = useState(false);
-  const [recoveryBlocked, setRecoveryBlocked] = useState('');
-  const [recoveryWarning, setRecoveryWarning] = useState('');
-  const [recoveryError, setRecoveryError] = useState('');
-  const [recoveryLocked, setRecoveryLocked] = useState(false);
-  const [checkpointTime, setCheckpointTime] = useState('');
   const [layoutVersion, setLayoutVersion] = useState(0);
-  const [closing, setClosing] = useState(false);
-  const checkpointTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const sessionRef = useRef({ root, files, activeFile, model, sessionReady, recoveryLocked });
-  sessionRef.current = { root, files, activeFile, model, sessionReady, recoveryLocked };
   const opening = useRef(new Set<string>());
   const saving = useRef(new Set<string>());
   const generation = useRef(0);
-  const fileIndex = useRef<Promise<FileEntry[]> | null>(null);
 
   const notify = useCallback((message: string, persistent = false) => setNotice({ message, persistent }), []);
+  const remember = useCallback((path: string) => {
+    try { setProjects(rememberProject(path)); }
+    catch { notify('The project opened, but its history could not be saved.'); }
+  }, [notify]);
+  const onRestore = useCallback((restored: WorkspaceState) => {
+    setRoot(restored.root); setFiles(restored.files); setModel(restored.model); setActiveFile(restored.activeFile);
+    setRefresh(value => value + 1);
+  }, []);
+  const recovery = useRecovery({ root, files, model, activeFile, layoutVersion, filesRef, fileBusyRef, onRestore, remember, notify });
+  const { sessionReady, recoveryBlocked, recoveryWarning, recoveryError, recoveryLocked, checkpointTime, closing, checkpoint, recoverSession } = recovery;
+  const { fileSearch, clearMatches, clearSearch } = useFileSearch(refresh, notify);
   const localRoot = native && root && !recoveryBlocked ? root : null;
   const editorConfigs = useEditorConfigs(editorPreferences.useEditorConfig ? localRoot : null, JSON.stringify(Object.values(files).filter(file => !file.image).map(file => file.path)), `${refresh}:${gitRevision}`);
   const activeIndentation = resolveIndentation(editorPreferences, editorConfigs?.get(activeFile));
@@ -224,7 +130,7 @@ export default function App() {
     const next = enabledLanguageProjects.filter(item => !sameProject(item.path, root));
     next.push({ path: root, options: { ...languageOptions, [feature]: enabled } });
     setEnabledLanguageProjects(next);
-    try { localStorage.setItem(LANGUAGE_KEY, JSON.stringify(next)); } catch { /* The setting still works for this session. */ }
+    saveLanguageProjects(next);
   };
   const reportProblems = useCallback((path: string, issues: Problem[]) => {
     setProblemsByFile(previous => {
@@ -244,74 +150,12 @@ export default function App() {
     })
     .sort((a, b) => a.line - b.line || a.column - b.column),
   [problemsByFile, problemsFile, languageOptions]);
-  const remember = useCallback((path: string) => {
-    try { setProjects(rememberProject(path)); }
-    catch { notify('The project opened, but its history could not be saved.'); }
-  }, [notify]);
-  const snapshot = useCallback((): Session => {
-    const current = sessionRef.current;
-    return { version: 1, root: current.root, files: Object.values(current.files), activeFile: current.activeFile, layout: current.model.toJson() };
-  }, []);
-  const checkpoint = useCallback(async () => {
-    if (!sessionRef.current.sessionReady || sessionRef.current.recoveryLocked) return false;
-    try {
-      await saveSession(snapshot());
-      setRecoveryError(''); setCheckpointTime(checkpointTimer.current ? '' : new Date().toLocaleTimeString());
-      return true;
-    } catch (error) { setRecoveryError(`Recovery could not be saved: ${String(error)}. Save your files before closing.`); return false; }
-  }, [snapshot]);
-
-  const recoverSession = useCallback(async () => {
-    setSessionReady(false);
-    try {
-      const saved = await loadSession();
-      const warnings: string[] = [];
-      if (saved) {
-        let openedRoot = saved.root;
-        let blocked = '';
-        if (saved.root && native) {
-          try { openedRoot = await activateWorkspace(saved.root); }
-          catch (error) { blocked = `Could not reopen ${saved.root}: ${String(error)}. Recovered buffers are preserved; reopen the project before saving to disk.`; }
-        }
-        const restored = blocked ? { files: Object.fromEntries(saved.files.map(file => [file.path, file])), warnings: [], recovered: saved.files.filter(file => file.content !== file.saved).length } : await restoreFiles(saved.files);
-        const nextModel = loadLayout(saved.layout, new Set(Object.keys(restored.files)));
-        // Include buffers whose original docking group no longer exists.
-        const target = documentTabset(nextModel)!;
-        for (const file of Object.values(restored.files)) {
-          if (!fileTab(nextModel, file.path)) nextModel.doAction(Actions.addNode({ type: 'tab', id: `file:${file.path}`, name: file.name, component: 'file', config: { path: file.path } }, target.getId(), DockLocation.CENTER, -1));
-        }
-        const selected = restored.files[saved.activeFile] ? saved.activeFile : Object.keys(restored.files)[0] || '';
-        if (selected) revealTab(nextModel, fileTab(nextModel, selected)!);
-        setRoot(openedRoot); setFiles(restored.files); setModel(nextModel); setActiveFile(selected);
-        if (openedRoot && !blocked) remember(openedRoot);
-        setRecoveryBlocked(blocked); warnings.push(...restored.warnings);
-        setRecoveryLocked(false); setRecoveryError(''); setRefresh(value => value + 1);
-        if (restored.recovered) notify(`Recovered unsaved changes in ${restored.recovered} file(s).`);
-      }
-      if (await hasWaitingSession().catch(() => false)) warnings.push('A closed Leve window left unsaved edits. Open another Leve window to recover them.');
-      setRecoveryWarning(warnings.join(' '));
-    } catch (error) { setRecoveryLocked(true); setRecoveryError(`Could not load recovery: ${String(error)}. Existing data has been preserved.`); }
-    finally { setSessionReady(true); }
-  }, [notify, remember]);
-  useEffect(() => { void recoverSession(); }, [recoverSession]);
-  useEffect(() => {
-    if (!sessionReady || recoveryLocked) return;
-    setCheckpointTime('');
-    if (checkpointTimer.current) return;
-    // Throttle checkpoints so continuous typing is backed up too.
-    checkpointTimer.current = setTimeout(() => { checkpointTimer.current = undefined; void checkpoint(); }, 400);
-  }, [files, root, activeFile, model, layoutVersion, sessionReady, recoveryLocked, checkpoint]);
-  useEffect(() => () => { if (checkpointTimer.current) clearTimeout(checkpointTimer.current); }, []);
   useEffect(() => {
     let active = true;
     void loadShells().then(items => { if (active) setProfiles(items); }).catch(error => { if (active) notify(`Could not detect shells: ${String(error)}`); });
     return () => { active = false; };
   }, [notify]);
   useEffect(() => { if (notice && !notice.persistent) { const timer = setTimeout(() => setNotice(null), 6500); return () => clearTimeout(timer); } }, [notice]);
-
-  const persist = (current: Model) => {
-    try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(current.toJson())); } catch { /* Storage can be unavailable in private mode. */ }
-  };
 
   const openFile = useCallback(async (path: string) => {
     if (fileBusyRef.current) return;
@@ -340,8 +184,7 @@ export default function App() {
     finally { opening.current.delete(path); }
   }, [model, notify, recoveryBlocked]);
 
-  const dropHandler = useRef<(paths: string[]) => Promise<void>>(async () => {});
-  dropHandler.current = async paths => {
+  useFileDrop(async paths => {
     if (!sessionReady || switchingProject || branchBusy.current || fileBusyRef.current || recoveryLocked) return;
     const currentGeneration = generation.current;
     for (const dropped of paths) {
@@ -352,29 +195,7 @@ export default function App() {
         await openFile(path);
       } catch (error) { notify(`Could not open dropped file: ${String(error)}`); }
     }
-  };
-  useEffect(() => {
-    if (!native) return;
-    let active = true;
-    let unlisten: (() => void) | undefined;
-    void import('@tauri-apps/api/webview').then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent(event => {
-      if (active && event.payload.type === 'drop') void dropHandler.current(event.payload.paths);
-    })).then(dispose => { if (active) unlisten = dispose; else dispose(); })
-      .catch(error => { if (active) notify(`Could not enable file drop: ${String(error)}`); });
-    return () => { active = false; unlisten?.(); };
-  }, [notify]);
-
-  useEffect(() => {
-    // Stop CodeMirror's default file-to-text insertion, including in browser preview.
-    const guard = (event: DragEvent) => {
-      if (!event.dataTransfer?.types.includes('Files')) return;
-      event.preventDefault(); event.stopPropagation();
-      if (event.type === 'drop' && !native) notify('Open the desktop app to open dropped files.');
-    };
-    window.addEventListener('dragover', guard, true);
-    window.addEventListener('drop', guard, true);
-    return () => { window.removeEventListener('dragover', guard, true); window.removeEventListener('drop', guard, true); };
-  }, [notify]);
+  }, notify);
 
   const openLocation = async (path: string, line: number, column: number) => {
     const currentGeneration = generation.current;
@@ -390,97 +211,9 @@ export default function App() {
   };
   const showPanel = (id: PanelId) => dockPanel(model, getTab(model, id) ?? panelTabs[id]);
 
-  const persistFile = useCallback(async (file: OpenFile, content: string, encoding?: TextEncoding) => {
-    const currentGeneration = generation.current;
-    await writeFile({ ...file, content });
-    if (generation.current !== currentGeneration) return false;
-    setFiles(previous => {
-      if (!Object.hasOwn(previous, file.path)) return previous;
-      const current = previous[file.path];
-      const currentContent = encoding ? convertEncoding(current.content, encoding) ?? current.content : current.content;
-      return { ...previous, [file.path]: { ...current, saved: content, content: currentContent } };
-    });
-    return true;
-  }, []);
-
-  const saveFile = useCallback(async (path: string, encoding?: TextEncoding) => {
-    if (fileBusyRef.current) return;
-    if (recoveryBlocked) { notify('Reopen the original project before saving recovered changes to disk.'); return; }
-    const file = filesRef.current[path];
-    if (!file || file.image || saving.current.has(path)) return;
-    const content = encoding ? convertEncoding(file.content, encoding) : file.content;
-    if (content === null) { notify('This file starts with a U+FEFF character that requires a BOM to preserve it.'); return; }
-    if (content === file.saved && content === file.content) return;
-    saving.current.add(path);
-    try {
-      if (!await persistFile(file, content, encoding)) return;
-      refreshGit();
-      notify(native || root ? `${file.name} saved.` : `${file.name} saved only in this demo session.`);
-    } catch (error) { notify(`Could not save file: ${String(error)}`); }
-    finally { saving.current.delete(path); }
-  }, [notify, root, recoveryBlocked, refreshGit, persistFile]);
-
-  const canSaveAll = !fileBusy && !switchingProject && !closing && !recoveryBlocked && Object.values(files).some(hasUnsavedText);
-  const saveAll = async () => {
-    if (fileBusyRef.current || switchingProject || closing || recoveryBlocked) return;
-    if (saving.current.size) { notify('Wait for the current save to finish, then try Save All again.'); return; }
-    const pending = Object.values(filesRef.current).filter(hasUnsavedText);
-    if (!pending.length) return;
-    fileBusyRef.current = true;
-    setFileBusy(true);
-    const failures: string[] = [];
-    let saved = 0;
-    try {
-      for (const file of pending) {
-        try { if (await persistFile(file, file.content)) saved++; }
-        catch (error) { failures.push(`${file.path} — ${error instanceof Error ? error.message : String(error)}`); }
-      }
-      if (saved) refreshGit();
-      const summary = `Saved ${saved} ${saved === 1 ? 'file' : 'files'}${root ? '.' : ' in this demo session.'}`;
-      notify(failures.length ? `${summary}\nCould not save ${failures.length} ${failures.length === 1 ? 'file' : 'files'}.\n${failures.join('\n')}` : summary, failures.length > 0);
-    } finally { fileBusyRef.current = false; setFileBusy(false); }
-  };
-
-  const reopenTextFile = async (path: string) => {
-    const file = Object.hasOwn(filesRef.current, path) ? filesRef.current[path] : undefined;
-    if (!file || file.image || fileBusyRef.current || saving.current.has(path) || recoveryBlocked || switchingProject || closing) return;
-    fileBusyRef.current = true;
-    setFileBusy(true);
-    try {
-      if (file.content !== file.saved) {
-        const message = `Discard unsaved changes and reopen ${file.name}?`;
-        if (!(native ? await confirmDialog(message, { title: 'Reopen file', kind: 'warning' }) : window.confirm(message))) return;
-      }
-      const content = await readFile(path);
-      if (filesRef.current[path] !== file) throw new Error('The open file changed. Try again.');
-      const updated = { ...filesRef.current, [path]: { ...file, content, saved: content, lineEnding: undefined } };
-      filesRef.current = updated;
-      setFiles(updated);
-      setBufferVersions(previous => ({ ...previous, [path]: (previous[path] ?? 0) + 1 }));
-      setJump(null);
-      refreshGit();
-      notify(`${file.name} reopened as ${textEncoding(content)}.`);
-    } catch (error) { notify(`Could not reopen file: ${String(error)}`); }
-    finally { fileBusyRef.current = false; setFileBusy(false); }
-  };
-
-  const updateFromDisk = (file: OpenFile, change: Partial<OpenFile>) => {
-    const updated = { ...filesRef.current, [file.path]: { ...file, ...change } };
-    filesRef.current = updated;
-    setFiles(updated);
-    refreshGit();
-  };
-  const externalChanges = useExternalChanges({
-    files: filesRef,
-    enabled: sessionReady && !recoveryBlocked && !switchingProject && !closing,
-    busy: path => fileBusyRef.current || saving.current.has(path),
-    // Update the editor in the same step, before another key press can reach the old text.
-    reload: (file, content) => flushSync(() => {
-      updateFromDisk(file, { content, saved: content, lineEnding: undefined });
-      setDiskVersions(previous => ({ ...previous, [file.path]: (previous[file.path] ?? 0) + 1 }));
-    }),
-    markSaved: file => updateFromDisk(file, { saved: file.content }),
-    reloadImage: path => setBufferVersions(previous => ({ ...previous, [path]: (previous[path] ?? 0) + 1 })),
+  const { saveFile, canSaveAll, saveAll, reopenTextFile, externalChanges, bufferVersions, diskVersions, remountEditors, resetVersions } = useFileSaving({
+    root, files, filesRef, setFiles, saving, generation, fileBusy, setFileBusy, fileBusyRef,
+    sessionReady, recoveryBlocked, switchingProject, closing, onReopen: () => setJump(null), refreshGit, notify,
   });
 
   const canSaveAs = !!activeFile && !activeImage && !recoveryBlocked && !switchingProject && !closing;
@@ -563,13 +296,13 @@ export default function App() {
         }
         filesRef.current = updated;
         setFiles(updated);
-        setBufferVersions(previous => ({ ...previous, ...Object.fromEntries(remount.map(path => [path, (previous[path] ?? 0) + 1])) }));
+        remountEditors(remount);
         for (const path of closed) {
           const tab = fileTab(model, path);
           if (tab) model.doAction(Actions.deleteTab(tab.getId()));
         }
         setJump(null);
-        setMatches([]);
+        clearMatches();
         setRefresh(value => value + 1);
         if (closed.length) notify(`Closed ${closed.length} file tab(s) that could not be reopened after the Git operation.`);
       }
@@ -607,7 +340,7 @@ export default function App() {
         filesRef.current = updated; setFiles(updated);
         if (fileOperation.kind === 'rename' && withinEntry(activeFile, source)) setActiveFile(target + activeFile.slice(source.length));
       }
-      setQuery(''); setMatches([]); setRefresh(value => value + 1); setReveal(target);
+      clearSearch(); setRefresh(value => value + 1); setReveal(target);
       setFileOperation(null);
       notify(fileOperation.kind === 'delete' ? 'Deleted permanently.' : fileOperation.kind === 'rename' ? 'Renamed. Unsaved edits were preserved.' : 'Created.');
       if (fileOperation.kind === 'file') {
@@ -638,9 +371,9 @@ export default function App() {
       const selected = await activateWorkspace(selectedPath);
       remember(selected);
       generation.current += 1;
-      setRoot(selected); setFiles({}); setActiveFile(''); setProblemsByFile({}); setQuery(''); setMatches([]);
-      setBufferVersions({});
-      setRecoveryLocked(false); setRecoveryBlocked(''); setRecoveryWarning(''); setRecoveryError('');
+      setRoot(selected); setFiles({}); setActiveFile(''); setProblemsByFile({}); clearSearch();
+      resetVersions();
+      recovery.resetRecovery();
       setModel(Model.fromJson(initialLayout())); setRefresh(value => value + 1);
     } catch (error) { notify(`Could not open project: ${String(error)}`); }
     finally { setSwitchingProject(false); projectPicker.current?.focus(); }
@@ -661,52 +394,6 @@ export default function App() {
     void loadShells().then(setProfiles).catch(error => notify(`Could not detect shells: ${String(error)}`));
   };
   const openTerminalMenu = (event: MouseEvent<HTMLButtonElement>) => showTerminalMenu(event.currentTarget);
-
-  useEffect(() => { fileIndex.current = null; }, [refresh]);
-
-  useEffect(() => {
-    if (!query.trim()) { setMatches([]); setSearching(false); return; }
-    let cancelled = false;
-    setSearching(true);
-    const timer = setTimeout(() => {
-      fileIndex.current ??= indexFiles();
-      void fileIndex.current.then(entries => {
-        if (!cancelled) setMatches(entries.filter(entry => entry.path.toLowerCase().includes(query.toLowerCase())).slice(0, 100));
-      }).catch(error => { if (!cancelled) notify(String(error)); }).finally(() => { if (!cancelled) setSearching(false); });
-    }, 250);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [query, refresh, notify]);
-
-  useEffect(() => {
-    const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (!sessionRef.current.sessionReady) return;
-      if (sessionRef.current.recoveryLocked) {
-        if (Object.values(filesRef.current).some(file => file.content !== file.saved)) { event.preventDefault(); event.returnValue = ''; }
-        return;
-      }
-      try { void saveSession(snapshot()).catch(error => setRecoveryError(String(error))); }
-      catch { event.preventDefault(); event.returnValue = ''; }
-    };
-    window.addEventListener('beforeunload', beforeUnload);
-    return () => window.removeEventListener('beforeunload', beforeUnload);
-  }, [snapshot]);
-
-  useEffect(() => {
-    if (!native) return;
-    let dispose: (() => void) | undefined;
-    let cancelled = false;
-    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
-      const stop = await getCurrentWindow().onCloseRequested(async event => {
-        event.preventDefault();
-        if (fileBusyRef.current) return;
-        setClosing(true);
-        if (await checkpoint() || await confirmDialog('Recovery could not be saved. Close anyway? Unsaved changes may be lost.', { title: 'Recovery unavailable', kind: 'warning' })) await getCurrentWindow().destroy();
-        else setClosing(false);
-      });
-      if (cancelled) stop(); else dispose = stop;
-    });
-    return () => { cancelled = true; dispose?.(); };
-  }, [checkpoint]);
 
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
@@ -764,7 +451,7 @@ export default function App() {
     if (file && file.content !== file.saved) {
       const message = `Discard changes to ${file.name}?`;
       void (native ? confirmDialog(message, { title: 'Close file', kind: 'warning' }) : Promise.resolve(window.confirm(message))).then(accepted => {
-        if (accepted && sessionRef.current.model === model && model.getNodeById(tab.getId()) === tab) {
+        if (accepted && modelRef.current === model && model.getNodeById(tab.getId()) === tab) {
           model.doAction(action);
           forgetFile();
         }
@@ -814,25 +501,8 @@ export default function App() {
         setFileOperation(operation);
         setFileError('');
       }} onCopyStatus={notify} />;
-      case 'search': {
-        const heading = <>
-          <div className="panel-heading">SEARCH</div>
-          <div className="search-modes" role="tablist" aria-label="Search mode"><button role="tab" aria-selected={searchMode === 'files'} onClick={() => setSearchMode('files')}>Files</button><button role="tab" aria-selected={searchMode === 'contents'} onClick={() => setSearchMode('contents')}>Contents</button></div>
-        </>;
-        return <div className="search-panel panel-layout">
-          {searchMode === 'contents' ? <ContentSearch heading={heading} root={root} blocked={!!recoveryBlocked || (native && !root)} refresh={refresh} onOpen={match => { void openFile(match.path).then(() => setJump({ ...match, token: crypto.randomUUID() })); }} /> : <>
-            <div className="panel-toolbar search-tools">
-              {heading}
-              <label className="search-input"><Search size={14} /><input id="file-search" value={query} onChange={event => setQuery(event.target.value)} placeholder="File name or path" /></label>
-            </div>
-            <div className="panel-body">
-              <p className="panel-description">{searching ? 'Searching…' : query ? `${matches.length} result(s)` : 'Find files in your project. Use Ctrl+F to search within the code.'}</p>
-              {matches.map(entry => <button className="search-result" key={entry.path} onClick={() => void openFile(entry.path)}><FileCode2 size={14} /><span>{entry.name}<small>{entry.path}</small></span></button>)}
-              {query && <p className="panel-description">Up to 5,000 files · skips dependencies and build folders.</p>}
-            </div>
-          </>}
-        </div>;
-      }
+      case 'search': return <SearchPanel {...fileSearch} mode={searchMode} onModeChange={setSearchMode} root={root} blocked={!!recoveryBlocked} refresh={refresh}
+        onOpenFile={path => void openFile(path)} onOpenMatch={match => { void openFile(match.path).then(() => setJump({ ...match, token: crypto.randomUUID() })); }} />;
       case 'git': return <GitPanel key={localRoot} {...gitProps} result={gitResult}
         onSwitch={(repo, branch) => updateGitWorktree(repo, 'switch', expectedRoot => invoke('git_switch', { expectedRoot, repo, branch }))}
         onPull={(repo, request) => updateGitWorktree(repo, 'pull', expectedRoot => invoke('git_receive', { expectedRoot, repo, request: { operation: 'pull', ...request } }))}
@@ -885,15 +555,7 @@ export default function App() {
           onCancelRename={() => setRenamingTerminal(null)} onClose={id => { const tab = getTab(model, id); if (tab) closeTab(tab); }}
           onContextMenu={(id, event) => { const tab = getTab(model, id); if (tab) setTabMenu({ tab, anchor: { x: event.clientX, y: event.clientY }, origin: event.currentTarget }); }} />
       </div>;
-      default: return <div className="welcome panel-scroll"><div className="welcome-content">
-        <div className="brand-mark"><Code2 size={36} strokeWidth={1.4} /></div>
-        <div className="eyebrow">LESS DISTRACTION. MORE CODE.</div><h1>Room to create.</h1>
-        <p>Your code at the center.<br />Your tools, wherever you need them.</p>
-        <div className="welcome-actions"><button className="button primary" onClick={() => void openFolder()}><FolderOpen size={16} /> Open folder <kbd>Local</kbd></button>
-        <button className="button secondary" onClick={() => void openFile('src/main.py')} disabled={!!root}><FileCode2 size={16} /> Explore demo</button></div>
-        <div className="welcome-hints"><div><span>Find file</span><kbd>Ctrl P</kbd></div><div><span>Save file</span><kbd>Ctrl S</kbd></div><div><span>New terminal</span><kbd>Ctrl `</kbd></div></div>
-        <div className="layout-tip"><Blocks size={16} /><span>Drag tabs to rearrange your workspace.</span></div>
-      </div><span className="welcome-version">{native ? `LEVE EDITOR · V${version}` : 'LEVE EDITOR · WEB PREVIEW'}</span></div>;
+      default: return <Welcome demoAvailable={!root} onOpenFolder={() => void openFolder()} onExploreDemo={() => void openFile('src/main.py')} />;
     }
   };
 
@@ -945,45 +607,17 @@ export default function App() {
   const terminalShown = titleMenu?.name === 'View' && terminalTabs(model).some(tab => isPanelShown(model, tab));
 
   return <div ref={appShell} className="app-shell" onContextMenuCapture={event => event.preventDefault()}>
-    <header className={native ? 'titlebar desktop-titlebar' : 'titlebar'} inert={switchingBranch} data-tauri-drag-region={native ? '' : undefined}>
-      <div className="titlebar-start" data-tauri-drag-region={native ? '' : undefined}>
-        <div className="app-name"><Code2 size={16} aria-hidden="true" /><strong>leve</strong></div>
-        <nav className="titlebar-menus" aria-label="Application menus" data-tauri-drag-region="false">
-          {titleMenuNames.map(name => <button key={name} data-tauri-drag-region="false" aria-label={name === 'Settings' ? 'Settings menu' : undefined} aria-haspopup="menu" aria-expanded={titleMenu?.name === name}
-            onPointerEnter={event => {
-              if (event.pointerType !== 'mouse') return;
-              const origin = event.currentTarget;
-              setTitleMenu(current => current && current.name !== name ? { name, origin } : current);
-            }}
-            onPointerDown={event => {
-              // Let the trigger handle this click before PopupMenu dismisses outside presses.
-              if (titleMenu) event.stopPropagation();
-            }}
-            onClick={event => {
-              const origin = event.currentTarget;
-              setTitleMenu(current => current?.name === name ? null : { name, origin });
-            }}>{name}</button>)}
-        </nav>
-        <button className="sidebar-toggle" data-tauri-drag-region="false" type="button"
-          aria-label={sidebarShown ? 'Hide sidebar' : 'Show sidebar'} title={sidebarShown ? 'Hide sidebar' : 'Show sidebar'}
-          aria-expanded={sidebarShown} onClick={toggleSidebar}>
-          {sidebarShown ? <PanelLeftClose size={16} /> : <PanelLeft size={16} />}
-        </button>
-      </div>
-      <button ref={projectPicker} className="project-picker" data-tauri-drag-region="false" title={root || 'Switch project'} aria-haspopup="menu" aria-expanded={projectMenu} aria-controls={projectMenu ? 'project-menu' : undefined} disabled={switchingProject} onClick={() => setProjectMenu(value => !value)}><Folder size={13} /><span>{root ? fileName(root) : 'No folder open'}</span><ChevronDown size={12} /></button>
-      <div className="titlebar-actions" data-tauri-drag-region="false">
-        <button className="icon-button" title="Open settings" onClick={() => setSettings('appearance')}><Settings2 size={16} /></button>
-        {native && <WindowControls report={notify} />}
-      </div>
-    </header>
+    <TitleBar root={root} inert={switchingBranch} openMenu={titleMenu?.name} onMenuChange={setTitleMenu} sidebarShown={sidebarShown} onToggleSidebar={toggleSidebar}
+      projectPicker={projectPicker} projectMenuOpen={projectMenu} projectPickerDisabled={switchingProject} onToggleProjectMenu={() => setProjectMenu(value => !value)}
+      onOpenSettings={() => setSettings('appearance')} report={notify} />
     {(recoveryBlocked || recoveryWarning || recoveryError) && <div className="recovery-banner" role="alert"><span>{recoveryBlocked || recoveryError || recoveryWarning}</span>
       {recoveryBlocked && <button className="button" onClick={() => { void checkpoint().then(saved => { if (saved) void recoverSession(); }); }}>Retry recovery</button>}
       {recoveryError && !recoveryLocked && !recoveryBlocked && <button className="button" onClick={() => void checkpoint()}>Retry backup</button>}
       {recoveryLocked && <button className="button" onClick={async () => {
         const accepted = native ? await confirmDialog('Replace the unreadable recovery snapshot? Existing recovery copies will be kept where possible.', { title: 'Start a new session', kind: 'warning' }) : window.confirm('Replace the unreadable recovery snapshot?');
-        if (accepted) { setRecoveryLocked(false); setRecoveryError(''); }
+        if (accepted) { recovery.unlockRecovery(); }
       }}>Start a new session</button>}
-      {!recoveryBlocked && !recoveryError && <button className="icon-button" aria-label="Dismiss recovery warning" onClick={() => setRecoveryWarning('')}><X size={15} /></button>}
+      {!recoveryBlocked && !recoveryError && <button className="icon-button" aria-label="Dismiss recovery warning" onClick={recovery.dismissWarning}><X size={15} /></button>}
     </div>}
     {externalChanges.conflicts.length > 0 && <div className="recovery-banner" role="alert">
       <span>{externalChanges.conflicts.map(file => file.name).join(', ')} changed on disk. Your unsaved edits were kept, and saving will not overwrite the new version.</span>
@@ -1013,7 +647,7 @@ export default function App() {
         setTabMenu({ tab: node, anchor, origin });
       }}
       onModelChange={current => {
-        persist(current);
+        saveLayout(current);
         setLayoutVersion(value => value + 1);
         setActiveFile(previous => selectedFile(current, previous));
       }}
@@ -1038,83 +672,18 @@ export default function App() {
         onClose={() => setTabMenu(null)}
       />}
     </main></div>
-    {titleMenu && appShell.current && <PopupMenu
-      key={titleMenu.name}
-      anchor={{ x: titleMenu.origin.getBoundingClientRect().left, y: titleMenu.origin.getBoundingClientRect().bottom }}
-      container={appShell.current} returnFocusTo={titleMenu.origin} title={titleMenu.name}
-      classNameMapper={workspaceMenuClassName}
-      onClose={() => setTitleMenu(null)}
-      items={titleMenu.name === 'File' ? [
-        { key: 'open', label: 'Open folder…', icon: <FolderOpen size={14} />, onSelect: () => void openFolder() },
-        { key: 'recent', label: 'Recent projects…', icon: <Folder size={14} />, onSelect: () => requestAnimationFrame(() => setProjectMenu(true)) },
-        { type: 'divider', key: 'files' },
-        { key: 'save', label: 'Save file', disabled: !activeFile || activeImage, onSelect: () => void saveFile(activeFile) },
-        { key: 'save-all', label: 'Save All', disabled: !canSaveAll, onSelect: () => void saveAll() },
-        { key: 'save-as', label: 'Save As…', disabled: !canSaveAs, onSelect: () => openSaveAs() },
-        { key: 'save-copy-as', label: 'Save a Copy As…', disabled: !canSaveAs, onSelect: () => openSaveAs(activeFile, 'saveCopyAs') },
-      ] : titleMenu.name === 'Edit' ? [
-        { key: 'indent-spaces', label: 'Convert Indentation to Spaces', disabled: !activeDocument || activeImage || fileBusy, onSelect: () => activeEditor.current?.convertIndentation('spaces') },
-        { key: 'indent-tabs', label: 'Convert Indentation to Tabs', disabled: !activeDocument || activeImage || fileBusy, onSelect: () => activeEditor.current?.convertIndentation('tabs') },
-      ] : titleMenu.name === 'Settings' ? [
-        { key: 'settings', label: 'Open Settings…', icon: <Settings2 size={14} />, onSelect: () => requestAnimationFrame(() => setSettings('appearance')) },
-        { key: 'editor-settings', label: 'Editor Settings…', onSelect: () => requestAnimationFrame(() => setSettings('editor')) },
-        { key: 'shortcuts', label: 'Keyboard Shortcuts…', onSelect: () => requestAnimationFrame(() => setSettings('shortcuts')) },
-      ] : [
-        { key: 'restore', label: 'Restore workspace', icon: <LayoutTemplate size={14} />, onSelect: restoreWorkspace },
-        { type: 'divider', key: 'panels' },
-        ...panelIds.map(id => {
-          const shown = isPanelShown(model, getTab(model, id));
-          return { key: id, label: `${shown ? 'Hide' : 'Show'} ${panelTabs[id].name}`, icon: <Check size={14} visibility={shown ? 'visible' : 'hidden'} />, onSelect: () => togglePanel(id) };
-        }),
-        { key: 'terminal', label: `${terminalShown ? 'Hide' : 'Show'} Terminal`, icon: <Check size={14} visibility={terminalShown ? 'visible' : 'hidden'} />, onSelect: () => toggleTerminal(titleMenu.origin) },
-      ]}
-    />}
-    <footer className="statusbar"><span className="status-indicator" />{native ? 'Local' : 'Web preview'}<span className="status-divider" /><span>{root ? fileName(root) : 'Demo project'}</span><div className="status-spacer" /><span title={checkpointTime ? `Last recovery checkpoint: ${checkpointTime}` : 'Preparing recovery'}>{recoveryError || recoveryLocked ? 'Recovery unavailable' : checkpointTime ? 'Recovery saved' : 'Recovery pending'}</span>{activeImage ? <span>Image · Read-only</span> : <>
-      <span>Ln {position.line}, Col {position.col}</span>
-      {activeDocument && <select className="status-select status-indentation" aria-label="File indentation" title="Change indentation for this tab" value={activeDocument.indentation ? `${activeDocument.indentation.indentStyle}:${activeDocument.indentation.indentSize}` : 'auto'} onChange={event => {
-        const [style, value] = event.target.value.split(':');
-        const size = Number(value);
-        const indentation: OpenFile['indentation'] = (style === 'spaces' || style === 'tabs') && indentSizes.some(option => option === size)
-          ? { indentStyle: style, indentSize: size, tabWidth: size } : undefined;
-        setFiles(previous => {
-          const file = previous[activeFile];
-          if (!file) return previous;
-          return { ...previous, [activeFile]: { ...file, indentation } };
-        });
-      }}>
-        <option value="auto">{automaticIndentationLabel}</option>
-        {indentSizes.map(size => <option key={`spaces:${size}`} value={`spaces:${size}`}>Spaces: {size}</option>)}
-        {indentSizes.map(size => <option key={`tabs:${size}`} value={`tabs:${size}`}>Tabs: {size}</option>)}
-      </select>}
-      {activeDocument && <button className="status-select status-encoding" aria-label={`File encoding: ${textEncoding(activeContent)}`} aria-haspopup="menu" aria-expanded={encodingMenu?.path === activeFile} disabled={fileBusy || switchingBranch || switchingProject || closing || !!recoveryBlocked} onClick={event => {
-        const origin = event.currentTarget;
-        setEncodingMenu(current => current ? null : { path: activeFile, origin });
-      }}>{textEncoding(activeContent)}</button>}
-      {activeDocument && <select className="status-select" aria-label="Line endings" title="Change line endings for this file" value={lineEndings} disabled={fileBusy || switchingBranch || !!recoveryBlocked} onChange={event => {
-        const lineEnding = event.target.value;
-        if (lineEnding !== 'LF' && lineEnding !== 'CRLF') return;
-        setFiles(previous => {
-          if (!Object.hasOwn(previous, activeFile)) return previous;
-          const file = previous[activeFile];
-          return { ...previous, [activeFile]: { ...file, lineEnding, content: convertLineEndings(file.content, lineEnding) } };
-        });
-      }}>
-        {lineEndings !== 'LF' && lineEndings !== 'CRLF' && <option value={lineEndings} disabled>{lineEndings}</option>}
-        <option value="LF">LF</option><option value="CRLF">CRLF</option>
-      </select>}
-      <span>{activeFile ? languageName(activeFile) : 'Leve'}</span>
-    </>}</footer>
-    {encodingMenu?.path === activeFile && appShell.current && <PopupMenu
-      anchor={{ x: encodingMenu.origin.getBoundingClientRect().left, y: encodingMenu.origin.getBoundingClientRect().top }}
-      container={appShell.current} returnFocusTo={encodingMenu.origin} title="File encoding"
-      classNameMapper={workspaceMenuClassName} onClose={() => setEncodingMenu(null)}
-      items={[
-        { key: 'reopen', label: 'Reopen from disk', onSelect: () => void reopenTextFile(encodingMenu.path) },
-        { type: 'divider', key: 'encoding-options' },
-        { key: 'utf8', label: 'Save as UTF-8', onSelect: () => void saveFile(encodingMenu.path, 'UTF-8') },
-        { key: 'utf8-bom', label: 'Save as UTF-8 with BOM', onSelect: () => void saveFile(encodingMenu.path, 'UTF-8 with BOM') },
-      ]}
-    />}
+    {titleMenu && appShell.current && <TitleMenu key={titleMenu.name} menu={titleMenu} container={appShell.current} onClose={() => setTitleMenu(null)}
+      canSave={!!activeFile && !activeImage} canSaveAll={canSaveAll} canSaveAs={canSaveAs} canConvertIndentation={!!activeDocument && !activeImage && !fileBusy}
+      onOpenFolder={() => void openFolder()} onRecentProjects={() => setProjectMenu(true)}
+      onSave={() => void saveFile(activeFile)} onSaveAll={() => void saveAll()} onSaveAs={() => openSaveAs()} onSaveCopyAs={() => openSaveAs(activeFile, 'saveCopyAs')}
+      onConvertIndentation={style => activeEditor.current?.convertIndentation(style)} onOpenSettings={setSettings}
+      onRestoreWorkspace={restoreWorkspace} isShown={id => isPanelShown(model, getTab(model, id))} onTogglePanel={togglePanel}
+      terminalShown={terminalShown} onToggleTerminal={toggleTerminal} />}
+    <StatusBar root={root} recovery={recoveryError || recoveryLocked ? 'unavailable' : checkpointTime ? 'saved' : 'pending'} checkpointTime={checkpointTime}
+      path={activeFile} file={activeDocument} position={position} automaticIndentationLabel={automaticIndentationLabel}
+      busy={fileBusy || switchingBranch || !!recoveryBlocked} encodingDisabled={switchingProject || closing} menuContainer={appShell.current}
+      onChange={update => setFiles(previous => Object.hasOwn(previous, activeFile) ? { ...previous, [activeFile]: update(previous[activeFile]) } : previous)}
+      onReopen={path => void reopenTextFile(path)} onSaveAs={(path, encoding) => void saveFile(path, encoding)} />
     {(!sessionReady || closing || switchingBranch) && <div className="session-loading" role="status">{branchOperation === 'pull' ? 'Pulling branch…' : switchingBranch ? 'Switching branch…' : closing ? 'Saving session…' : 'Restoring session…'}</div>}
     {notice && <div className="toast" role={notice.persistent ? 'alert' : 'status'}><span>{notice.message}</span><button className="icon-button" aria-label="Dismiss notification" onClick={() => setNotice(null)}><X size={15} /></button></div>}
     {fileOperation && <FileDialog key={JSON.stringify(fileOperation)} operation={fileOperation} root={localRoot} dirtyCount={'entry' in fileOperation ? Object.values(files).filter(file => withinEntry(file.path, fileOperation.entry.path) && file.content !== file.saved).length : 0} busy={fileBusy} error={fileError} onCancel={() => {
@@ -1123,36 +692,14 @@ export default function App() {
       const returnFocus = fileOperationFocus.current;
       requestAnimationFrame(() => returnFocus?.focus());
     }} onSubmit={name => void applyFileOperation(name)} />}
-    {projectMenu && <div className="project-menu-backdrop" onClick={() => { setProjectMenu(false); projectPicker.current?.focus(); }}>
-      <div id="project-menu" className="project-menu" role="menu" aria-label="Recent projects" onClick={event => event.stopPropagation()} onKeyDown={event => {
-        const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-        const index = items.indexOf(document.activeElement as HTMLButtonElement);
-        if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-          event.preventDefault();
-          const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-          items[next]?.focus();
-        }
-        if (event.key === 'Tab') setProjectMenu(false);
-      }}>
-        <div className="terminal-menu-heading">RECENT PROJECTS</div>
-        {!projects.length && <p>No recent projects yet.</p>}
-        {projects.map((path, index) => <button autoFocus={index === 0} role="menuitem" key={path} title={path} onClick={() => void openFolder(path)}><Folder size={15} /><span><strong>{fileName(path)}</strong><small>{path}</small></span>{root && sameProject(path, root) && <small className="project-current">Current</small>}</button>)}
-        <button autoFocus={!projects.length} className="project-browse" role="menuitem" onClick={() => void openFolder()}><FolderOpen size={15} /><span>Open another folder…</span></button>
-      </div>
-    </div>}
-    {terminalMenu && <div className="terminal-menu-backdrop" onClick={() => setTerminalMenu(null)} onKeyDown={event => { if (event.key === 'Escape') setTerminalMenu(null); }}>
-      <div className="terminal-menu" role="menu" aria-label="New terminal" style={terminalMenu} onClick={event => event.stopPropagation()}>
-        <div className="terminal-menu-heading">NEW TERMINAL</div>
-        {profiles.map((profile, index) => <button autoFocus={index === 0} role="menuitem" key={profile.id} disabled={!profile.available} onClick={() => addTerminal(profile.id)}><TerminalSquare size={15} /><span>{profile.name}</span>{!profile.available && <small>Not installed</small>}</button>)}
-        <p>{!native ? 'Preview only. Run real shells in the desktop app.' : !root ? 'Starts immediately in your home folder.' : 'Starts immediately in your project folder.'}</p>
-      </div>
-    </div>}
+    {projectMenu && <ProjectMenu projects={projects} root={root} onOpen={path => void openFolder(path)} onClose={restoreFocus => { setProjectMenu(false); if (restoreFocus) projectPicker.current?.focus(); }} />}
+    {terminalMenu && <TerminalMenu position={terminalMenu} profiles={profiles} hasProject={!!root} onSelect={addTerminal} onClose={() => setTerminalMenu(null)} />}
     {settings && <SettingsDialog minimapEnabled={minimapEnabled} onMinimapEnabledChange={setMinimapEnabled} minimapLines={minimapLines} onMinimapLinesChange={setMinimapLines} initialSection={settings} versionLabel={native ? `v${version}` : 'Web preview'} explorerPreferences={explorerPreferences} onExplorerChange={setExplorerPreferences} languageOptions={languageOptions} hasProject={!!languageWorkspace}
       editorPreferences={editorPreferences} onEditorChange={setEditorPreferences}
       onLanguageChange={toggleLanguageSupport} onClose={() => setSettings(null)} onResetLayout={() => {
         const fresh = Model.fromJson(initialLayout());
         Object.values(filesRef.current).forEach(file => fresh.doAction(Actions.addNode({ type: 'tab', id: `file:${file.path}`, component: 'file', name: file.name, config: { path: file.path } }, 'documents', DockLocation.CENTER, -1)));
-        setModel(fresh); persist(fresh); setSettings(null);
+        setModel(fresh); saveLayout(fresh); setSettings(null);
       }} />}
   </div>;
 }
