@@ -46,7 +46,7 @@ async function nativeBridge(page: Page) {
   });
 }
 
-test('recovers a checkpoint after an interrupted session without saving project files', async ({ page }) => {
+test('recovers a checkpoint after an interrupted session without saving project files', async ({ page, context }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'main.py', exact: true }).click();
   await page.locator('.cm-content').click();
@@ -55,8 +55,9 @@ test('recovers a checkpoint after an interrupted session without saving project 
   await page.getByRole('button', { name: 'New terminal', exact: true }).filter({ has: page.locator('svg.lucide-plus') }).click();
   await page.getByRole('menuitem', { name: 'CMD', exact: true }).click();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('leve.session.v1') || '{}').files?.[0]?.content || '')).toContain('# recovered draft');
-  // A second page reads the last checkpoint without unloading or saving the first page.
-  const recovered = await page.context().newPage();
+  // Close without unloading, so the next page can only read the last checkpoint.
+  await page.close({ runBeforeUnload: false });
+  const recovered = await context.newPage();
   await recovered.goto('/');
   await expect(recovered.locator('.cm-content')).toContainText('# recovered draft');
   await expect(recovered.getByRole('tab', { name: 'main.py', exact: true }).locator('.dirty-dot')).toHaveCount(1);
@@ -350,4 +351,33 @@ test('cancelled and failed project switches preserve the current edits and histo
   await expect(page.getByRole('status')).toContainText('Could not open project');
   await expect(page.locator('.cm-content')).toContainText('keep my draft');
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('leve.projects.v1') || '[]'))).toEqual(['C:\\project', 'C:\\other']);
+});
+
+test('two windows keep separate recovery sessions and restore both after closing', async ({ page, context }) => {
+  const edit = async (target: Page, name: string, text: string) => {
+    await target.goto('/');
+    await target.getByRole('button', { name, exact: true }).click();
+    await target.locator('.cm-content:visible').click();
+    await target.keyboard.press('Control+End');
+    await target.keyboard.insertText(text);
+    await expect(target.locator('.statusbar')).toContainText('Recovery saved');
+  };
+  await edit(page, 'main.py', '\n# first window draft');
+  const second = await context.newPage();
+  await edit(second, 'README.md', '\nsecond window draft');
+  await expect(second.getByRole('tab', { name: 'main.py', exact: true })).toHaveCount(0);
+  // A reload keeps the window's own session.
+  await second.reload();
+  await expect(second.locator('.cm-content:visible')).toContainText('second window draft');
+  await page.close({ runBeforeUnload: false });
+  await second.close({ runBeforeUnload: false });
+
+  const reopened = await context.newPage();
+  await reopened.goto('/');
+  await expect(reopened.locator('.cm-content:visible')).toContainText('# first window draft');
+  await expect(reopened.getByRole('alert')).toContainText('Open another Leve window to recover them');
+  const other = await context.newPage();
+  await other.goto('/');
+  await expect(other.locator('.cm-content:visible')).toContainText('second window draft');
+  await expect(other.getByRole('alert')).toHaveCount(0);
 });
