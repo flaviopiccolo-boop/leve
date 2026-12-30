@@ -8,7 +8,7 @@ Leve is a Windows code editor with a dockable workspace, integrated terminals, a
 
 ## Get started
 
-1. Choose a version on the releases page. Under **Assets**, download and run `Leve_<version>_x64-setup.exe`. The installer is unsigned and uses Microsoft Edge WebView2.
+1. Choose a version on the releases page. Under **Assets**, download and run `Leve_<version>_x64-setup.exe`. The installer is not signed yet, so Smart App Control in Windows 11 may block it. See the [code signing policy](docs/code-signing.md). Leve uses Microsoft Edge WebView2.
 2. Launch Leve and select **Open folder** to open a project.
 3. Press **Ctrl+P** to find a file, **Ctrl+Shift+F** to search across the project, and **Ctrl+S** to save your changes.
 
@@ -18,7 +18,7 @@ Leve is a Windows code editor with a dockable workspace, integrated terminals, a
 - **Get language feedback.** Enable autocomplete, diagnostics, and go to definition for Python, JavaScript, and TypeScript. ESLint support uses your project's configuration.
 - **Resume your session.** Leve restores the last project, open files, unsaved edits, and panel layout.
 
-[Language setup](#language-support) · [Windows benchmark](#windows-benchmark) · [Project roadmap](TODO.md) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Language setup](#language-support) · [Windows benchmark](#windows-benchmark) · [Project roadmap](TODO.md) · [Contribute](CONTRIBUTING.md) · [Code signing policy](docs/code-signing.md) · [MIT license](LICENSE)
 
 ## Try the browser preview
 
@@ -168,7 +168,7 @@ The output is `src-tauri/target/debug/leve-editor.exe`. This build is not optimi
 npm run desktop:build
 ```
 
-On Windows x64, this produces `src-tauri/target/release/bundle/nsis/Leve_<version>_x64-setup.exe`. The first build downloads the NSIS tools. The installer runs per user and can download the WebView2 bootstrapper when the runtime is missing.
+On Windows x64, this produces `src-tauri/target/release/bundle/nsis/Leve_<version>_x64-setup.exe`. The first build downloads the NSIS tools. The installer runs per user and can download the WebView2 bootstrapper when the runtime is missing. Pushing a version tag builds and tests the installer on GitHub and prepares a draft release; see [preparing a release](docs/code-signing.md#preparing-a-release).
 
 The unsigned 1.0.0 package was validated in silent mode on a machine with WebView2 already present. Installation in a custom directory registered Leve in Windows. The installed app opened a project, edited and saved a real file, and restored the project and file on restart. Uninstallation removed the binaries and the Windows uninstall registration.
 

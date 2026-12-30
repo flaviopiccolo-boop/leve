@@ -224,7 +224,33 @@ async fn terminal_close(id: String, state: State<'_, Workspace>) -> Result<(), S
     Ok(())
 }
 
+// Release builds have no console, so a fatal error would otherwise close Leve without a word.
+#[cfg(windows)]
+fn show_fatal_errors() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
+
+    static SHOWN: AtomicBool = AtomicBool::new(false);
+    let main_thread = std::thread::current().id();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        // Background threads can fail without ending the app.
+        if std::thread::current().id() != main_thread || SHOWN.swap(true, Ordering::SeqCst) { return; }
+        let details = info.payload().downcast_ref::<String>().map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied())
+            .unwrap_or("Unknown error");
+        let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let text = wide(&format!("Leve ran into a problem and needs to close.\n\n{details}\n\nIf this happens every time you open Leve, repair or reinstall Microsoft Edge WebView2 Runtime."));
+        let title = wide("Leve needs to close");
+        // SAFETY: both strings are null-terminated and outlive the call. A null owner is allowed.
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND); }
+    }));
+}
+
 fn main() {
+    #[cfg(windows)]
+    show_fatal_errors();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
