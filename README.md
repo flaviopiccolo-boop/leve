@@ -71,7 +71,7 @@ With a file or folder focused in the Explorer, type the start of a name to jump 
 
 Open PNG, JPEG, WebP, GIF, BMP, ICO, or AVIF files from Explorer or **Ctrl+P** to preview them in a read-only tab. Switch between **Fit** and **100%** and see the image dimensions and file size. The Windows app previews images up to 20 MB and restores open image tabs without storing their contents in the session. SVG files open as editable source. Try the preview with **leve.png** in the demo project.
 
-Renaming a file or folder updates affected open tabs and keeps unsaved edits and their disk baselines. The editor is recreated for a renamed path, so its undo history resets. Deleting an entry requires explicit confirmation, warns about affected unsaved buffers, permanently removes the disk entry, and closes affected tabs. Deletion does not use the Recycle Bin. Duplicate names never overwrite existing entries. Mutations reject paths outside the project, reserved Windows names, links/junctions, and changes to the project root. Folder deletion preflights up to 100,000 entries and 100 levels; larger or linked trees must be handled in Windows Explorer. Filesystem operations are not transactional against concurrent external filesystem changes; a failed recursive deletion may have removed some entries, so buffers are retained and the tree refreshes on error.
+Renaming a file or folder updates affected open tabs and keeps unsaved edits and their disk baselines. The editor is recreated for a renamed path, so its undo history resets. Deleting an entry requires explicit confirmation, warns about affected unsaved buffers, moves the entry to the Windows Recycle Bin, and closes affected tabs. Unsaved edits are not part of the recycled file. If an entry cannot be recycled, for example on a network drive or when it is too large for the Recycle Bin, Leve reports an error and leaves it in place. Duplicate names never overwrite existing entries. Mutations reject paths outside the project, reserved Windows names, links/junctions, and changes to the project root. Folder deletion preflights up to 100,000 entries and 100 levels; larger or linked trees must be handled in Windows Explorer. Filesystem operations are not transactional against concurrent external filesystem changes. If a deletion fails, buffers are retained and the tree refreshes.
 
 Leve checks open files for changes made by other programs. A file without unsaved edits reloads in place, keeping the cursor and undo history. If it has unsaved edits, Leve keeps them, shows a warning, and offers to reload the file from disk. Files deleted outside Leve stay open.
 
@@ -226,7 +226,7 @@ Leve uses Tauri 2 and Rust for native operations, React and TypeScript for the i
 - `src-tauri/src/main.rs`: local operations, saving, and PTY sessions.
 - `src-tauri/src/shells.rs`: installed-shell discovery and launch configuration.
 - `src-tauri/src/session.rs`: bounded, atomic recovery snapshots and fallback storage.
-- `src-tauri/src/files.rs`: scoped create, rename, and permanent-delete operations.
+- `src-tauri/src/files.rs`: scoped create, rename, and Recycle Bin operations.
 - `src-tauri/src/search.rs`: bounded background content search.
 - `tests/editor.spec.ts`: browser integration tests.
 

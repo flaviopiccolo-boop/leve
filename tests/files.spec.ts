@@ -55,7 +55,7 @@ test('explorer keyboard shortcuts confirm deletion, rename entries and create in
   const file = page.getByRole('button', { name: 'main.py', exact: true });
   await file.click();
   await page.keyboard.press('Delete');
-  const deletion = page.getByRole('dialog', { name: 'Delete permanently' });
+  const deletion = page.getByRole('dialog', { name: 'Delete', exact: true });
   await expect(deletion).toContainText('src/main.py');
   await expect(deletion.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
@@ -153,7 +153,7 @@ test('delete requires confirmation and warns about unsaved files in the folder',
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.locator('.cm-content')).toContainText('# dirty');
   await action(page, 'src', 'Delete…');
-  await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('tab', { name: 'main.py', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Actions for src', exact: true })).toHaveCount(0);
@@ -214,7 +214,10 @@ test('desktop file operations send the selected project and synchronize open tab
         if (command === 'read_file') return disk[args.path];
         if (command === 'create_entry') { disk[args.name] = ''; return args.name; }
         if (command === 'rename_entry') { disk[args.name] = disk[args.path]; delete disk[args.path]; return args.name; }
-        if (command === 'delete_entry') delete disk[args.path];
+        if (command === 'delete_entry') {
+          if ((window as any).recycleError) throw (window as any).recycleError;
+          delete disk[args.path];
+        }
       },
     } });
   });
@@ -227,12 +230,22 @@ test('desktop file operations send the selected project and synchronize open tab
   await page.getByRole('button', { name: 'Rename', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'two.py', exact: true })).toBeVisible();
   await action(page, 'two.py', 'Delete…');
-  await page.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+  const deletion = page.getByRole('dialog', { name: 'Move to Recycle Bin', exact: true });
+  await expect(deletion).toContainText('You can restore it from there');
+  // An entry that cannot be recycled stays in place, with its tab open.
+  await page.evaluate(() => { (window as any).recycleError = 'It was not deleted.'; });
+  await deletion.getByRole('button', { name: 'Move to Recycle Bin', exact: true }).click();
+  await expect(deletion.getByRole('alert')).toContainText('It was not deleted.');
+  await expect(page.getByRole('tab', { name: 'two.py', exact: true })).toBeVisible();
+  await page.evaluate(() => { delete (window as any).recycleError; });
+  await deletion.getByRole('button', { name: 'Move to Recycle Bin', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'two.py', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('status')).toContainText('Moved to the Recycle Bin.');
   const calls = await page.evaluate(() => (window as any).fileCalls.filter((call: any) => ['create_entry', 'rename_entry', 'delete_entry'].includes(call.command)));
   expect(calls).toEqual([
     { command: 'create_entry', args: { parent: '', name: 'one.py', directory: false, expectedRoot: 'C:\\native-project' } },
     { command: 'rename_entry', args: { path: 'one.py', name: 'two.py', expectedRoot: 'C:\\native-project' } },
+    { command: 'delete_entry', args: { path: 'two.py', expectedRoot: 'C:\\native-project' } },
     { command: 'delete_entry', args: { path: 'two.py', expectedRoot: 'C:\\native-project' } },
   ]);
 });

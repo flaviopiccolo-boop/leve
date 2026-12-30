@@ -1804,6 +1804,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tempfile",
  "url",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
