@@ -105,7 +105,6 @@ export async function restoreFiles(savedFiles: OpenFile[]): Promise<{ files: Rec
       try {
         const disk = await readFile(file.path);
         if (disk === file.content) { files[file.path] = { ...file, saved: disk }; recovered -= 1; }
-        else if (disk !== file.saved) warnings.push(`${file.name} changed on disk. Recovered edits were kept; saving will check for a conflict.`);
       }
       catch { warnings.push(`${file.name} is unavailable on disk. Its recovered edits were kept.`); }
     } else {

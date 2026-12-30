@@ -24,7 +24,7 @@ test('reloads a desktop image from the workspace without saving its bytes in rec
     Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback: () => ++callback, unregisterCallback: () => {},
-      invoke: async (command: string, args: { path?: string; expectedRoot?: string; session?: unknown } = {}) => {
+      invoke: async (command: string, args: { path?: string; paths?: string[]; expectedRoot?: string; session?: unknown } = {}) => {
         if (command === 'session_load') return JSON.parse(localStorage.getItem('test-image-session') || 'null');
         if (command === 'session_save') return localStorage.setItem('test-image-session', JSON.stringify(args.session));
         if (command === 'list_shells') return [];
@@ -32,10 +32,11 @@ test('reloads a desktop image from the workspace without saving its bytes in rec
         if (command === 'plugin:dialog|open') return 'C:\\project';
         if (command === 'set_workspace') return args.path;
         if (command === 'list_directory') return ['Logo.PNG', 'broken.png'].map(path => ({ name: path, path, directory: false }));
+        if (command === 'file_stamps') return args.paths!.map(path => path === 'broken.png' ? localStorage.getItem('test-image-fixed') ?? 'broken' : 'logo');
         if (command === 'read_image') {
           if (args.expectedRoot !== 'C:\\project') throw new Error('Expected the current workspace root.');
-          if (args.path === 'broken.png') return new Uint8Array([1, 2, 3]).buffer;
-          if (args.path === 'Logo.PNG') return Uint8Array.from(atob(image), byte => byte.charCodeAt(0)).buffer;
+          if (args.path === 'broken.png' && !localStorage.getItem('test-image-fixed')) return new Uint8Array([1, 2, 3]).buffer;
+          return Uint8Array.from(atob(image), byte => byte.charCodeAt(0)).buffer;
         }
       },
     } });
@@ -57,4 +58,9 @@ test('reloads a desktop image from the workspace without saving its bytes in rec
   await expect(page.getByText(/1400 × 900 px/)).toBeVisible();
   await page.getByRole('button', { name: 'broken.png', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('Could not preview broken.png');
+  // An image fixed by another program shows up without reopening the tab.
+  await page.waitForTimeout(2000);
+  await page.evaluate(() => localStorage.setItem('test-image-fixed', 'true'));
+  await expect(page.getByRole('img', { name: 'broken.png' })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });

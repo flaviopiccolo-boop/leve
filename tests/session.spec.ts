@@ -35,6 +35,7 @@ async function nativeBridge(page: Page) {
           if (config === null) throw new Error('File not found');
           return config;
         }
+        if (command === 'file_stamps') return args.paths.map((path: string) => localStorage.getItem(path === 'other.py' ? 'test-other-file' : 'test-disk-content') ?? 'original disk content');
         if (command === 'read_file') return localStorage.getItem(diskKey) ?? 'original disk content';
         if (command === 'write_file') {
           const disk = localStorage.getItem(diskKey) ?? 'original disk content';
@@ -380,4 +381,79 @@ test('two windows keep separate recovery sessions and restore both after closing
   await other.goto('/');
   await expect(other.locator('.cm-content:visible')).toContainText('second window draft');
   await expect(other.getByRole('alert')).toHaveCount(0);
+});
+
+test('reloads a clean file changed on disk, keeping the cursor and undo history', async ({ page }) => {
+  await nativeBridge(page);
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('test-disk-content', 'alpha\nbeta\ngamma'));
+  await page.getByRole('button', { name: 'File', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Open folder…', exact: true }).click();
+  await page.getByRole('button', { name: 'main.py', exact: true }).click();
+  const code = page.locator('.cm-content');
+  const dirty = page.getByRole('tab', { name: 'main.py', exact: true }).locator('.dirty-dot');
+  await code.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText(' mine');
+  await page.keyboard.press('Control+s');
+  await expect(dirty).toHaveCount(0);
+  await page.evaluate(() => localStorage.setItem('test-disk-content', 'new first line\r\nalpha\r\nbeta\r\ngamma mine'));
+  await expect(code.locator('.cm-line').first()).toHaveText('new first line');
+  await expect(dirty).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByLabel('Line endings', { exact: true })).toHaveValue('CRLF');
+  // The cursor is still after "mine", and undo only reverts the edit made in Leve.
+  await page.keyboard.insertText('!');
+  await expect(code.locator('.cm-line').last()).toHaveText('gamma mine!');
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  await expect(code.locator('.cm-line').last()).toHaveText('gamma');
+  await expect(code.locator('.cm-line').first()).toHaveText('new first line');
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('test-disk-content'))).toBe('new first line\r\nalpha\r\nbeta\r\ngamma');
+});
+
+test('warns about an external change while a file has unsaved edits', async ({ page }) => {
+  await nativeBridge(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'File', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Open folder…', exact: true }).click();
+  await page.getByRole('button', { name: 'main.py', exact: true }).click();
+  const code = page.locator('.cm-content');
+  const alert = page.getByRole('alert');
+  await code.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText(' draft');
+  await page.evaluate(() => localStorage.setItem('test-disk-content', 'external edit'));
+  await expect(alert).toContainText('main.py changed on disk');
+  await expect(code).toHaveText('original disk content draft');
+  await alert.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(alert).toHaveCount(0);
+  // Another external change warns again.
+  await page.evaluate(() => localStorage.setItem('test-disk-content', 'second external edit'));
+  await expect(alert).toContainText('main.py changed on disk');
+  await expect(code).toHaveText('original disk content draft');
+  await page.evaluate(() => localStorage.setItem('test-confirm', 'cancel'));
+  await alert.getByRole('button', { name: 'Reload main.py' }).click();
+  await expect(code).toHaveText('original disk content draft');
+  await page.evaluate(() => localStorage.removeItem('test-confirm'));
+  await alert.getByRole('button', { name: 'Reload main.py' }).click();
+  await expect(code).toHaveText('second external edit');
+  await expect(alert).toHaveCount(0);
+});
+
+test('a file with an external change reloads once its edits are undone', async ({ page }) => {
+  await nativeBridge(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'File', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Open folder…', exact: true }).click();
+  await page.getByRole('button', { name: 'main.py', exact: true }).click();
+  const code = page.locator('.cm-content');
+  await code.click();
+  await page.keyboard.insertText('draft ');
+  await page.evaluate(() => localStorage.setItem('test-disk-content', 'external edit'));
+  await expect(page.getByRole('alert')).toContainText('main.py changed on disk');
+  await page.keyboard.press('Control+z');
+  await expect(code).toHaveText('external edit');
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });

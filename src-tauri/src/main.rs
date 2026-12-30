@@ -112,6 +112,18 @@ async fn read_file(path: String, state: State<'_, Workspace>) -> Result<String, 
     text_file(&open_file_path(&state, &path)?)
 }
 
+/// Values that change with each file on disk, so the editor can notice external changes without reading every file.
+#[tauri::command]
+async fn file_stamps(paths: Vec<String>, state: State<'_, Workspace>) -> Result<Vec<Option<String>>, String> {
+    Ok(paths.iter().map(|path| file_stamp(&open_file_path(&state, path).ok()?)).collect())
+}
+
+fn file_stamp(path: &Path) -> Option<String> {
+    let metadata = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+    let modified = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}:{}", modified.as_nanos(), metadata.len()))
+}
+
 fn open_file_path(state: &Workspace, path: &str) -> Result<PathBuf, String> {
     if Path::new(path).is_absolute() {
         let canonical = Path::new(path).canonicalize().map_err(error)?;
@@ -258,7 +270,7 @@ fn main() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Workspace::default())
         .manage(session::SessionStore::default())
-        .invoke_handler(tauri::generate_handler![prepare_dropped_file, set_workspace, list_directory, read_file, read_image, write_file, files::save_file_as, files::create_entry, files::rename_entry, files::delete_entry, search::search_content, search::cancel_search, git::git_status, git::git_diff, git::git_update_index, git::git_create_commit, git::git_remote_status, git::git_push, git::git_receive, git::git_branches, git::git_switch, git::git_history, git::git_commit_files, git::git_commit_diff, shells::list_shells, terminal_start, terminal_write, terminal_resize, terminal_close, session::session_load, session::session_waiting, session::session_save, language::lsp_start, language::lsp_send, language::lsp_stop, language::lsp_document, language::lsp_resolve, language::eslint_check])
+        .invoke_handler(tauri::generate_handler![prepare_dropped_file, set_workspace, list_directory, read_file, file_stamps, read_image, write_file, files::save_file_as, files::create_entry, files::rename_entry, files::delete_entry, search::search_content, search::cancel_search, git::git_status, git::git_diff, git::git_update_index, git::git_create_commit, git::git_remote_status, git::git_push, git::git_receive, git::git_branches, git::git_switch, git::git_history, git::git_commit_files, git::git_commit_diff, shells::list_shells, terminal_start, terminal_write, terminal_resize, terminal_close, session::session_load, session::session_waiting, session::session_save, language::lsp_start, language::lsp_send, language::lsp_stop, language::lsp_document, language::lsp_resolve, language::eslint_check])
         .build(tauri::generate_context!())
         .expect("Could not start Leve")
         .run(|app, event| {
@@ -325,6 +337,21 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "external change");
         save_checked(&path, "my edit", "external change").unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), "my edit");
+    }
+
+    #[test]
+    fn file_stamps_change_with_the_file_and_are_missing_without_it() {
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("main.py");
+        assert_eq!(file_stamp(&path), None);
+        assert_eq!(file_stamp(base.path()), None);
+        fs::write(&path, "first").unwrap();
+        let first = file_stamp(&path).unwrap();
+        assert_eq!(file_stamp(&path).unwrap(), first);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // The same length still counts as a change, including when an editor replaces the file.
+        save_checked(&path, "other", "first").unwrap();
+        assert_ne!(file_stamp(&path).unwrap(), first);
     }
 
     #[cfg(windows)]

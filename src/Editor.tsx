@@ -1,7 +1,7 @@
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { basicSetup } from 'codemirror';
 import { indentWithTab, isolateHistory } from '@codemirror/commands';
-import { Compartment, countColumn, EditorState, type ChangeSet, type ChangeSpec } from '@codemirror/state';
+import { Annotation, Compartment, countColumn, EditorState, Transaction, type ChangeSet, type ChangeSpec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { forEachDiagnostic, lintGutter, nextDiagnostic, setDiagnosticsEffect } from '@codemirror/lint';
 import { indentUnit, syntaxHighlighting } from '@codemirror/language';
@@ -71,9 +71,28 @@ function indentationChanges(state: EditorState, style: IndentStyle): ChangeSpec[
   return changes;
 }
 
-export default function Editor({ ref, file, jump, active, preferences, minimapEnabled, minimapLines, languageWorkspace, lspEnabled, lintEnabled, onProblems, onDefinition, onLanguageError, onJumpError, onChange, onSave, onSaveAs, onCursor }: {
+// Marks changes that came from the disk, so they are not reported back as edits.
+const fromDisk = Annotation.define<boolean>();
+
+/** Replaces only the text that differs, so the cursor, scroll position, and undo history survive. */
+function updateFromDisk(view: EditorView, content: string) {
+  const doc = view.state.doc.toString();
+  const next = stripBom(content).replace(/\r\n?/g, '\n');
+  if (doc === next) return;
+  let from = 0;
+  while (from < doc.length && from < next.length && doc[from] === next[from]) from++;
+  let to = doc.length;
+  let end = next.length;
+  while (to > from && end > from && doc[to - 1] === next[end - 1]) { to--; end--; }
+  view.dispatch({ changes: { from, to, insert: next.slice(from, end) }, annotations: [fromDisk.of(true), Transaction.addToHistory.of(false)] });
+}
+
+export default function Editor({ ref, file, diskVersion, jump, active, preferences, minimapEnabled, minimapLines, languageWorkspace, lspEnabled, lintEnabled, onProblems, onDefinition, onLanguageError, onJumpError, onChange, onSave, onSaveAs, onCursor }: {
   ref?: Ref<EditorHandle>;
-  file: OpenFile; onChange: (path: string, changes: ChangeSet) => void;
+  file: OpenFile;
+  /** Increases when the content was reloaded from disk instead of edited here. */
+  diskVersion: number;
+  onChange: (path: string, changes: ChangeSet) => void;
   minimapEnabled: boolean; minimapLines: MinimapLines;
   preferences: Omit<EditorPreferences, 'indentSize'> & { indentSize: number; tabWidth: number };
   jump?: EditorJump | null; onJumpError?: () => void;
@@ -201,6 +220,8 @@ export default function Editor({ ref, file, jump, active, preferences, minimapEn
     });
     return () => { current = false; };
   }, [ready, lintEnabled]);
+  const contentRef = useRef(file.content); contentRef.current = file.content;
+  useLayoutEffect(() => { if (editor.current) updateFromDisk(editor.current, contentRef.current); }, [diskVersion]);
   const callbacks = useRef({ onChange, onSave, onCursor });
   callbacks.current = { onChange, onSave, onCursor };
   useEffect(() => {
@@ -210,7 +231,7 @@ export default function Editor({ ref, file, jump, active, preferences, minimapEn
       if (disposed || !host.current) return;
       view = new EditorView({
         parent: host.current,
-        state: EditorState.create({ doc: stripBom(file.content), extensions: [
+        state: EditorState.create({ doc: stripBom(contentRef.current), extensions: [
           basicSetup, appearance.current.of(editorTheme(themeRef.current)),
           minimap.current.of(minimapOptions.current.minimapEnabled ? [editorMinimap, minimapLineLimit.of(minimapOptions.current.minimapLines)] : []), indentation.current.of(indentationSettings(indentSize, indentStyle, tabWidth)), indentGuides.current.of([]), intelligence.current.of([]), diagnostics.current.of([]), syntaxHighlighting(editorHighlighting), language,
           keymap.of([
@@ -230,7 +251,7 @@ export default function Editor({ ref, file, jump, active, preferences, minimapEn
             } },
           ]),
           EditorView.updateListener.of(update => {
-            if (update.docChanged) callbacks.current.onChange(file.path, update.changes);
+            if (update.docChanged && !update.transactions.some(tr => tr.annotation(fromDisk))) callbacks.current.onChange(file.path, update.changes);
             if (update.docChanged || update.transactions.some(tr => tr.effects.some(effect => effect.is(setDiagnosticsEffect)))) {
               const problems: Problem[] = [];
               forEachDiagnostic(update.state, (diagnostic, from) => {
