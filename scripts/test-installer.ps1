@@ -1,4 +1,5 @@
-# Installs Leve silently, checks signatures and startup, then uninstalls it. Intended for CI runners.
+# Installs Leve silently, checks signatures and startup, then uninstalls it.
+# For CI runners only: it deletes Leve's recovery data.
 param(
     [Parameter(Mandatory)][string]$Installer,
     [string]$ExpectedSigner,
@@ -8,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $directory = Join-Path $env:LOCALAPPDATA 'Leve'
 $app = Join-Path $directory 'leve-editor.exe'
 $uninstaller = Join-Path $directory 'uninstall.exe'
+if (-not $env:CI) { throw 'This script deletes Leve recovery data. Run it on a CI runner.' }
 if (Test-Path $directory) { throw "Leve is already installed in $directory." }
 
 function Assert-Signature([string]$Path) {
@@ -45,15 +47,23 @@ try {
 } finally { if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() } }
 
 # A startup failure must show an error window instead of closing silently.
-# WebView2 cannot create its data folder below a file.
-$blocker = New-TemporaryFile
-$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $blocker.FullName 'data'
+# Leve cannot create its data folder while a junction to a missing folder has the same name.
+$data = Join-Path $env:LOCALAPPDATA 'dev.leve.editor'
+$missing = Join-Path $env:TEMP 'leve-missing-data'
+$deadline = (Get-Date).AddSeconds(30)
+while (Test-Path $data) {
+    # WebView2 can hold files for a moment after Leve closes.
+    try { Remove-Item $data -Recurse -Force }
+    catch { if ((Get-Date) -gt $deadline) { throw }; Start-Sleep -Seconds 1 }
+}
+New-Item $missing -ItemType Directory | Out-Null
+New-Item $data -ItemType Junction -Value $missing | Out-Null
+Remove-Item $missing
 $process = Start-Process $app -PassThru
 try { Wait-Title $process 'Leve needs to close' }
 finally {
-    Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER
     if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-    Remove-Item $blocker
+    [System.IO.Directory]::Delete($data)
 }
 
 Start-Process $uninstaller '/S' -Wait
