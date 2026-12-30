@@ -4,7 +4,7 @@ import { Blocks, Check, ChevronDown, Code2, FileCode2, Files, Folder, FolderOpen
 import { confirm as confirmDialog } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { loadShells, previewShells, type ShellProfile } from './shells';
-import { loadSession, restoreFiles, saveSession, type Session } from './session';
+import { hasWaitingSession, loadSession, restoreFiles, saveSession, type Session } from './session';
 import { loadProjects, rememberProject, sameProject } from './projects';
 import { version } from '../package.json';
 import Explorer, { FileDialog, type FileDialogOperation } from './Explorer';
@@ -262,6 +262,7 @@ export default function App() {
     setSessionReady(false);
     try {
       const saved = await loadSession();
+      const warnings: string[] = [];
       if (saved) {
         let openedRoot = saved.root;
         let blocked = '';
@@ -280,10 +281,12 @@ export default function App() {
         if (selected) revealTab(nextModel, fileTab(nextModel, selected)!);
         setRoot(openedRoot); setFiles(restored.files); setModel(nextModel); setActiveFile(selected);
         if (openedRoot && !blocked) remember(openedRoot);
-        setRecoveryBlocked(blocked); setRecoveryWarning(restored.warnings.join(' '));
+        setRecoveryBlocked(blocked); warnings.push(...restored.warnings);
         setRecoveryLocked(false); setRecoveryError(''); setRefresh(value => value + 1);
         if (restored.recovered) notify(`Recovered unsaved changes in ${restored.recovered} file(s).`);
       }
+      if (await hasWaitingSession().catch(() => false)) warnings.push('A closed Leve window left unsaved edits. Open another Leve window to recover them.');
+      setRecoveryWarning(warnings.join(' '));
     } catch (error) { setRecoveryLocked(true); setRecoveryError(`Could not load recovery: ${String(error)}. Existing data has been preserved.`); }
     finally { setSessionReady(true); }
   }, [notify, remember]);
