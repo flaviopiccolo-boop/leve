@@ -97,10 +97,48 @@ fn check_tree(path: &Path, depth: usize, remaining: &mut usize) -> Result<(), St
     Ok(())
 }
 
+/// Moves an entry to the Recycle Bin and returns its new location there.
+///
+/// ITransferSource::RecycleItem fails when an item cannot be recycled, for example on a network drive or
+/// when it is too large. IFileOperation and SHFileOperation would delete such items permanently instead.
+#[cfg(windows)]
+fn recycle(path: &Path) -> Result<PathBuf, String> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::{core::PCWSTR, Win32::{System::Com::*, UI::Shell::*}};
+
+    // The shell does not accept verbatim paths. Entry names were already checked by valid_name.
+    let path: Vec<u16> = dunce::simplified(path).as_os_str().encode_wide().chain(Some(0)).collect();
+    // A separate thread gives the shell its own COM apartment, whatever the calling thread uses.
+    std::thread::spawn(move || unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
+        let result = (|| {
+            let bin: IShellItem = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)?;
+            let source: ITransferSource = item.GetParent()?.BindToHandler(None, &BHID_Transfer)?;
+            let recycled = source.RecycleItem(&item, &bin, TSF_NORMAL.0 as u32)?;
+            let name = recycled.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let location = PathBuf::from(std::ffi::OsString::from_wide(name.as_wide()));
+            CoTaskMemFree(Some(name.0.cast()));
+            Ok(location)
+        })();
+        CoUninitialize();
+        result
+    }).join().map_err(|_| "The Recycle Bin request failed.".to_string())?.map_err(|failure: windows::core::Error| {
+        format!("Could not move this to the Recycle Bin, so it was not deleted. Use Windows Explorer to delete it. ({failure})")
+    })
+}
+
 fn delete(root: &Path, path: &str) -> Result<(), String> {
     let target = checked_path(root, path)?;
     if target == root { return Err("The project root cannot be deleted.".into()); }
     check_tree(&target, 0, &mut 100_000)?;
+    #[cfg(windows)] {
+        recycle(&target)?;
+        if fs::symlink_metadata(&target).is_ok() { return Err("Windows did not move this to the Recycle Bin.".into()); }
+        Ok(())
+    }
+    // Leve ships for Windows only. Other systems just run the tests.
+    #[cfg(not(windows))]
     if target.is_dir() { fs::remove_dir_all(target).map_err(error) }
     else { fs::remove_file(target).map_err(error) }
 }
@@ -216,6 +254,43 @@ mod tests {
         assert!(delete(&root, "").is_err());
         assert!(rename(&root, "", "new").is_err());
         assert!(create(&root, "../", "escape", true).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deleted_entries_can_be_recovered_from_the_recycle_bin() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        create(&root, "", "pasta ação", true).unwrap();
+        create(&root, "pasta ação", "dentro.txt", false).unwrap();
+        fs::write(root.join("pasta ação/dentro.txt"), "folder content").unwrap();
+        fs::write(root.join("arquivo.txt"), "file content").unwrap();
+        // Verbatim paths, as the app uses.
+        assert!(root.to_string_lossy().starts_with(r"\\?\"));
+
+        let file = recycle(&checked_path(&root, "arquivo.txt").unwrap()).unwrap();
+        assert!(!root.join("arquivo.txt").exists());
+        assert!(file.to_string_lossy().to_ascii_lowercase().contains("$recycle.bin"), "{file:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "file content");
+        let folder = recycle(&checked_path(&root, "pasta ação").unwrap()).unwrap();
+        assert!(!root.join("pasta ação").exists());
+        assert_eq!(fs::read_to_string(folder.join("dentro.txt")).unwrap(), "folder content");
+        fs::remove_file(file).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_recycle_keeps_the_entry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(root.join("open.txt"), "in use").unwrap();
+        // Another program holds the file without sharing it.
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(root.join("open.txt")).unwrap();
+        assert!(delete(&root, "open.txt").unwrap_err().contains("was not deleted"));
+        drop(lock);
+        assert_eq!(fs::read_to_string(root.join("open.txt")).unwrap(), "in use");
     }
 
     #[cfg(windows)]

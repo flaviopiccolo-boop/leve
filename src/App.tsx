@@ -342,7 +342,7 @@ export default function App() {
       }
       clearSearch(); setRefresh(value => value + 1); setReveal(target);
       setFileOperation(null);
-      notify(fileOperation.kind === 'delete' ? 'Deleted permanently.' : fileOperation.kind === 'rename' ? 'Renamed. Unsaved edits were preserved.' : 'Created.');
+      notify(fileOperation.kind === 'delete' ? native ? 'Moved to the Recycle Bin.' : 'Deleted from the demo project.' : fileOperation.kind === 'rename' ? 'Renamed. Unsaved edits were preserved.' : 'Created.');
       if (fileOperation.kind === 'file') {
         fileBusyRef.current = false;
         await openFile(target);

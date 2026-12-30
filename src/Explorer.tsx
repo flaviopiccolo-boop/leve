@@ -315,7 +315,8 @@ export function FileDialog({ operation, root, dirtyCount, busy, error, onCancel,
   const ancestors = folder ? folder.split('/').map((_, index, parts) => parts.slice(0, index + 1).join('/')) : [];
   const disabled = busy || browsing;
   const deleting = operation.kind === 'delete';
-  const title = operation.kind === 'saveCopyAs' ? 'Save a Copy As' : savingAs ? 'Save As' : deleting ? 'Delete permanently' : operation.kind === 'rename' ? 'Rename' : operation.kind === 'folder' ? 'New folder' : 'New file';
+  const deleteLabel = native ? 'Move to Recycle Bin' : 'Delete';
+  const title = operation.kind === 'saveCopyAs' ? 'Save a Copy As' : savingAs ? 'Save As' : deleting ? deleteLabel : operation.kind === 'rename' ? 'Rename' : operation.kind === 'folder' ? 'New folder' : 'New file';
   return <div className="modal-backdrop" onKeyDown={event => {
     if (event.key === 'Escape' && !disabled) { event.stopPropagation(); onCancel(); }
     if (event.key === 'Tab') {
@@ -337,14 +338,14 @@ export function FileDialog({ operation, root, dirtyCount, busy, error, onCancel,
         </select></label>
         {native && root && <button type="button" className="button" disabled={disabled} onClick={() => void browse()}><FolderOpen size={15} />Browse…</button>}
       </div>}
-      {deleting ? <p>This permanently deletes this {operation.entry.directory ? 'folder and all its contents' : 'file'} from disk. This cannot be undone.{dirtyCount > 0 && ` ${dirtyCount} open file(s) have unsaved changes that will also be discarded.`}</p> : <label className="file-name-label">{savingAs ? 'Destination path' : 'Name'}<input autoFocus required maxLength={savingAs ? undefined : 240} value={name} disabled={disabled} onFocus={event => event.target.select()} onChange={event => { setName(event.target.value); setExtension(''); setBrowseError(''); }} /></label>}
+      {deleting ? <p>{native ? 'This moves' : 'This deletes'} the {operation.entry.directory ? 'folder and all its contents' : 'file'}{native ? ' to the Recycle Bin. You can restore it from there.' : ' from the demo project.'}{dirtyCount > 0 && ` ${dirtyCount} open file(s) have unsaved changes that will be discarded.`}</p> : <label className="file-name-label">{savingAs ? 'Destination path' : 'Name'}<input autoFocus required maxLength={savingAs ? undefined : 240} value={name} disabled={disabled} onFocus={event => event.target.select()} onChange={event => { setName(event.target.value); setExtension(''); setBrowseError(''); }} /></label>}
       {savingAs && <label className="file-name-label">Save as type<select value={extension} disabled={disabled || !basename} onChange={event => changeExtension(event.target.value)}>
         <option value="">All files (*.*)</option>
         {saveExtensions.map(([suffix, label]) => <option key={suffix} value={suffix}>{label} (*.{suffix})</option>)}
       </select></label>}
       {operation.kind === 'rename' && dirtyCount > 0 && <p>Unsaved edits will be kept under the new name.</p>}
       {(browseError || error) && <p className="inline-error" role="alert">{browseError || error}</p>}
-      <div className="file-dialog-actions"><button type="button" autoFocus={deleting} className="button" disabled={disabled} onClick={onCancel}>Cancel</button><button className="button primary" disabled={disabled || (!deleting && !(savingAs ? basename : name).trim())}>{busy ? 'Working…' : savingAs ? 'Save' : deleting ? 'Delete permanently' : operation.kind === 'rename' ? 'Rename' : 'Create'}</button></div>
+      <div className="file-dialog-actions"><button type="button" autoFocus={deleting} className="button" disabled={disabled} onClick={onCancel}>Cancel</button><button className="button primary" disabled={disabled || (!deleting && !(savingAs ? basename : name).trim())}>{busy ? 'Working…' : savingAs ? 'Save' : deleting ? deleteLabel : operation.kind === 'rename' ? 'Rename' : 'Create'}</button></div>
     </form>
   </div>;
 }
